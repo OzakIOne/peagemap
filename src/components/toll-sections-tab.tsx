@@ -1,6 +1,10 @@
 import { AlertTriangle, ExternalLink, Loader2, RefreshCw } from "lucide-solid";
-import { For, Show, createEffect } from "solid-js";
-import { computeSectionHourlyRateEur, resolveRunEntryExitIndices } from "~/domain/toll-calculator";
+import { For, Show, createEffect, onCleanup } from "solid-js";
+import {
+  computeSectionHourlyRateEur,
+  resolveRunEntryExitIndices,
+  resolveSectionTiming,
+} from "~/domain/toll-calculator";
 import type {
   BypassDetourState,
   ClosedTollRun,
@@ -172,22 +176,44 @@ export const TollSectionsTab = (props: TollSectionsTabProps) => {
                 const st = bypassState();
                 return st?.status === "ready" ? st.detour : undefined;
               };
+              const timing = () =>
+                resolveSectionTiming({
+                  estimateMinutes: section.bypassExtraMinutes,
+                  bypassState: bypassState(),
+                });
               const isLoadingDetour = () =>
                 section.isBypassed && bypassState()?.status === "loading";
               const detourError = () => {
                 const st = bypassState();
                 return section.isBypassed && st?.status === "error" ? st.message : null;
               };
-              const savedMinutes = () => detour()?.extraMinutes ?? section.bypassExtraMinutes;
+              const gainLabel = () => {
+                const currentTiming = timing();
+                if (!currentTiming.isMeasured) {
+                  return `Gain autoroute : ~${currentTiming.savedMinutes} min`;
+                }
+                return currentTiming.savedMinutes > 0
+                  ? `Gain autoroute : +${currentTiming.savedMinutes} min`
+                  : "Gain autoroute : 0 min";
+              };
               const hourlyRate = () =>
                 computeSectionHourlyRateEur({
                   priceEur: section.basePriceEur,
-                  savedMinutes: savedMinutes(),
+                  savedMinutes: timing().savedMinutes,
                 });
+              let cardElement: HTMLDivElement | undefined;
+
+              onCleanup(() => {
+                if (sectionCardRefs.get(section.id) === cardElement) {
+                  sectionCardRefs.delete(section.id);
+                }
+              });
 
               return (
                 <div
+                  data-section-id={section.id}
                   ref={(el) => {
+                    cardElement = el;
                     sectionCardRefs.set(section.id, el);
                   }}
                   onMouseEnter={() => props.onHoverSection(section.id)}
@@ -268,7 +294,7 @@ export const TollSectionsTab = (props: TollSectionsTabProps) => {
                               }`}
                               title="Coût par heure gagnée en restant sur l’autoroute plutôt que de prendre la nationale"
                             >
-                              Coût : {detour() ? "" : "~"}
+                              Coût : {timing().isMeasured ? "" : "~"}
                               {formatEur(rate())}/h gagnée
                             </span>
                           )}
@@ -321,9 +347,7 @@ export const TollSectionsTab = (props: TollSectionsTabProps) => {
                     <Show
                       when={section.isBypassed}
                       fallback={
-                        <span class="text-[11px] tabular-nums text-slate-400">
-                          Gain autoroute : ~{section.bypassExtraMinutes} min
-                        </span>
+                        <span class="text-[11px] tabular-nums text-slate-400">{gainLabel()}</span>
                       }
                     >
                       <Show

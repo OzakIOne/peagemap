@@ -21,6 +21,7 @@ export const SPLIT_EXTRA_KM = 0.8;
 const DEFAULT_CORRIDOR_KM = 1.4;
 const OPEN_BARRIER_CORRIDOR_KM = 0.65;
 const MIN_OPEN_BARRIER_BYPASS_MINUTES = 5;
+const CLOSED_BYPASS_MINUTES_PER_KM = 0.72;
 
 export const getSplitExtraMinutes = (hasTelepeage: boolean): number =>
   hasTelepeage ? TELEPEAGE_SPLIT_EXTRA_MINUTES : SPLIT_EXTRA_MINUTES;
@@ -215,7 +216,7 @@ export const groupMatchedPlazasIntoUnits = (matchedPlazas: MatchedPlaza[]): Matc
 
 const estimateBypassExtraMinutes = (distanceKm: number, isOpenBarrier: boolean): number => {
   if (isOpenBarrier) return MIN_OPEN_BARRIER_BYPASS_MINUTES;
-  return Math.max(4, Math.round(distanceKm * 0.35));
+  return Math.max(4, Math.round(distanceKm * CLOSED_BYPASS_MINUTES_PER_KM));
 };
 
 const trimRunToValidEndpoints = (params: {
@@ -892,6 +893,49 @@ export const computeSectionHourlyRateEur = (params: {
   const { priceEur, savedMinutes } = params;
   if (priceEur === null || priceEur <= 0 || savedMinutes <= 0) return null;
   return Math.round((priceEur / (savedMinutes / 60)) * 10) / 10;
+};
+
+export const computeHighwaySpanMinutes = (params: {
+  replacedHighwayKm: number;
+  routeDistanceKm: number;
+  routeDurationMinutes: number;
+}): number => {
+  const { replacedHighwayKm, routeDistanceKm, routeDurationMinutes } = params;
+  if (replacedHighwayKm <= 0 || routeDistanceKm <= 0 || routeDurationMinutes <= 0) return 0;
+  return (replacedHighwayKm / routeDistanceKm) * routeDurationMinutes;
+};
+
+export const computeBypassExtraMinutes = (params: {
+  detourDurationSeconds: number;
+  replacedHighwayKm: number;
+  routeDistanceKm: number;
+  routeDurationMinutes: number;
+}): number => {
+  const highwaySpanMinutes = computeHighwaySpanMinutes({
+    replacedHighwayKm: params.replacedHighwayKm,
+    routeDistanceKm: params.routeDistanceKm,
+    routeDurationMinutes: params.routeDurationMinutes,
+  });
+  return Math.max(0, Math.round(params.detourDurationSeconds / 60 - highwaySpanMinutes));
+};
+
+export const resolveSectionTiming = (params: {
+  estimateMinutes: number;
+  bypassState: BypassDetourState | undefined;
+}): { savedMinutes: number; isMeasured: boolean; isMeasuring: boolean } => {
+  const { estimateMinutes, bypassState } = params;
+  if (bypassState?.status === "ready") {
+    return {
+      savedMinutes: bypassState.detour.extraMinutes,
+      isMeasured: true,
+      isMeasuring: false,
+    };
+  }
+  return {
+    savedMinutes: estimateMinutes,
+    isMeasured: false,
+    isMeasuring: bypassState?.status === "loading",
+  };
 };
 
 export const evaluateIntermediateSplitCandidates = (params: {

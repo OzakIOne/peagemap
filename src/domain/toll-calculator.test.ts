@@ -3,6 +3,9 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   SPLIT_EXTRA_MINUTES,
+  computeBypassExtraMinutes,
+  computeEffectiveRouteMetrics,
+  computeHighwaySpanMinutes,
   computeProfileOptimization,
   computeSectionHourlyRateEur,
   estimateFuelCostEur,
@@ -13,8 +16,9 @@ import {
   isFreeFlowPlaza,
   matchRouteTollUnits,
   optimizeTollSplits,
+  resolveSectionTiming,
 } from "./toll-calculator";
-import { TollDatasetSchema, type TollDataset } from "./toll-types";
+import { TollDatasetSchema, type BypassDetourState, type TollDataset } from "./toll-types";
 
 const sampleDataset: TollDataset = {
   version: "test-2026",
@@ -208,6 +212,135 @@ describe("toll-calculator", () => {
     expect(computeSectionHourlyRateEur({ priceEur: 15, savedMinutes: 20 })).toBe(45);
     expect(computeSectionHourlyRateEur({ priceEur: null, savedMinutes: 30 })).toBeNull();
     expect(computeSectionHourlyRateEur({ priceEur: 10, savedMinutes: 0 })).toBeNull();
+  });
+
+  it("computes the highway span and bypass detour minutes from a real Lyon-Grenoble trip", () => {
+    const lyonGrenobleRoute = {
+      replacedHighwayKm: 63.66,
+      routeDistanceKm: 108.243,
+      routeDurationMinutes: 4974.5 / 60,
+    };
+
+    const highwaySpanMinutes = computeHighwaySpanMinutes(lyonGrenobleRoute);
+    expect(highwaySpanMinutes).toBeCloseTo(48.76, 2);
+
+    const bypassExtraMinutes = computeBypassExtraMinutes({
+      ...lyonGrenobleRoute,
+      detourDurationSeconds: 6915.503,
+    });
+    expect(bypassExtraMinutes).toBe(66);
+    expect(computeSectionHourlyRateEur({ priceEur: 11, savedMinutes: bypassExtraMinutes })).toBe(
+      10,
+    );
+  });
+
+  it("returns no bypass extra minutes when the toll-free route is not slower", () => {
+    const bypassExtraMinutes = computeBypassExtraMinutes({
+      detourDurationSeconds: 2900,
+      replacedHighwayKm: 63.66,
+      routeDistanceKm: 108.243,
+      routeDurationMinutes: 4974.5 / 60,
+    });
+
+    expect(bypassExtraMinutes).toBe(0);
+    expect(
+      computeSectionHourlyRateEur({ priceEur: 11, savedMinutes: bypassExtraMinutes }),
+    ).toBeNull();
+  });
+
+  it("resolves section timing from measured, estimated and loading bypass states", () => {
+    const measuredState: BypassDetourState = {
+      status: "ready",
+      detour: {
+        sectionId: "sec:measured",
+        coordinates: [],
+        distanceMeters: 12_400,
+        durationSeconds: 3960,
+        extraMinutes: 66,
+        extraDistanceKm: 12.4,
+      },
+    };
+
+    expect(resolveSectionTiming({ estimateMinutes: 23, bypassState: measuredState })).toEqual({
+      savedMinutes: 66,
+      isMeasured: true,
+      isMeasuring: false,
+    });
+    expect(
+      resolveSectionTiming({ estimateMinutes: 23, bypassState: { status: "loading" } }),
+    ).toEqual({
+      savedMinutes: 23,
+      isMeasured: false,
+      isMeasuring: true,
+    });
+    expect(resolveSectionTiming({ estimateMinutes: 23, bypassState: undefined })).toEqual({
+      savedMinutes: 23,
+      isMeasured: false,
+      isMeasuring: false,
+    });
+    expect(
+      resolveSectionTiming({
+        estimateMinutes: 23,
+        bypassState: { status: "error", message: "Détour indisponible" },
+      }),
+    ).toEqual({
+      savedMinutes: 23,
+      isMeasured: false,
+      isMeasuring: false,
+    });
+  });
+
+  it("adds detour metrics only for bypassed sections, ignoring prefetched detours", () => {
+    const baseSummary = evaluateRouteTolls({
+      dataset: sampleDataset,
+      coordinates: sampleRoute,
+      vehicleClass: "c1",
+      splitPlazaIds: new Set(),
+      bypassedSectionIds: new Set(),
+    });
+    const bypassedSectionId = baseSummary.sections[0]?.id ?? "";
+    const bypassedSummary = evaluateRouteTolls({
+      dataset: sampleDataset,
+      coordinates: sampleRoute,
+      vehicleClass: "c1",
+      splitPlazaIds: new Set(),
+      bypassedSectionIds: new Set([bypassedSectionId]),
+    });
+    const untouchedSectionId = bypassedSummary.sections[1]?.id ?? "";
+    expect(bypassedSummary.splitCount).toBe(0);
+    expect(bypassedSummary.sections[0]?.isBypassed).toBe(true);
+    expect(bypassedSummary.sections[1]?.isBypassed).toBe(false);
+
+    const metrics = computeEffectiveRouteMetrics({
+      summary: bypassedSummary,
+      bypassStates: {
+        [bypassedSectionId]: {
+          status: "ready",
+          detour: {
+            sectionId: bypassedSectionId,
+            coordinates: [],
+            distanceMeters: 12_400,
+            durationSeconds: 3960,
+            extraMinutes: 42,
+            extraDistanceKm: 1.5,
+          },
+        },
+        [untouchedSectionId]: {
+          status: "ready",
+          detour: {
+            sectionId: untouchedSectionId,
+            coordinates: [],
+            distanceMeters: 99_000,
+            durationSeconds: 7200,
+            extraMinutes: 99,
+            extraDistanceKm: 9.9,
+          },
+        },
+      },
+    });
+
+    expect(metrics.addedMinutes).toBe(42);
+    expect(metrics.addedDistanceKm).toBe(1.5);
   });
 
   it("evaluates exact marginal savings for intermediate split exits", () => {
