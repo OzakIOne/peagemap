@@ -6,6 +6,7 @@ import { RouteSidebar, type MobileSheetMode, type RouteStopItem } from "~/compon
 import { TollMap } from "~/components/toll-map";
 import { buildCumulativeDistancesKm, findCoordIndexAtDistanceOffset } from "~/domain/geo";
 import {
+  computeBypassExtraMinutes,
   computeProfileOptimization,
   getSplitExtraMinutes,
   matchRouteTollUnits,
@@ -381,9 +382,12 @@ const HomePage = () => {
     const highway = highwayRoute();
     if (!currentSummary || !highway) return;
     const section = currentSummary.sections.find((s) => s.id === sectionId);
-    if (!section || !section.isBypassed) return;
+    if (!section) return;
 
     const generation = routeGeneration;
+    const cumulative = buildCumulativeDistancesKm(highway.coordinates);
+    const routeDistanceKm = cumulative[cumulative.length - 1] ?? highway.distanceMeters / 1000;
+    const routeDurationMinutes = highway.durationSeconds / 60;
     let fromPoint = { lon: section.fromPlaza.plaza.lon, lat: section.fromPlaza.plaza.lat };
     let toPoint = { lon: section.toPlaza.plaza.lon, lat: section.toPlaza.plaza.lat };
     let startCoordIndex = section.fromPlaza.routeCoordIndex;
@@ -391,7 +395,6 @@ const HomePage = () => {
     let replacedHighwayKm = section.distanceKm;
 
     if (section.kind === "open") {
-      const cumulative = buildCumulativeDistancesKm(highway.coordinates);
       startCoordIndex = findCoordIndexAtDistanceOffset({
         cumulativeDistancesKm: cumulative,
         originIndex: section.fromPlaza.routeCoordIndex,
@@ -432,11 +435,12 @@ const HomePage = () => {
           return;
         }
 
-        const highwaySectionMinutes = (replacedHighwayKm / 115) * 60;
-        const extraMinutes = Math.max(
-          1,
-          Math.round(detourRoute.durationSeconds / 60 - highwaySectionMinutes),
-        );
+        const extraMinutes = computeBypassExtraMinutes({
+          detourDurationSeconds: detourRoute.durationSeconds,
+          replacedHighwayKm,
+          routeDistanceKm,
+          routeDurationMinutes,
+        });
         const extraDistanceKm =
           Math.round((detourRoute.distanceMeters / 1000 - replacedHighwayKm) * 10) / 10;
 
@@ -466,15 +470,38 @@ const HomePage = () => {
       });
   };
 
-  // Auto-fetch bypass detours once per bypassed section (never loops on error!)
+  // Prefetch detours for bypassed sections and up to 8 paid sections per route (never loops on error!)
   createEffect(() => {
     const currentSummary = summary();
     if (!currentSummary) return;
     const states = bypassStates();
 
-    for (const section of currentSummary.sections) {
-      if (!section.isBypassed) continue;
+    const sectionIds = new Set(currentSummary.sections.map((section) => section.id));
+    const hasStaleStates = Object.keys(states).some((sectionId) => !sectionIds.has(sectionId));
+    if (hasStaleStates) {
+      setBypassStates((previous) => {
+        const next: Record<string, BypassDetourState> = {};
+        for (const [sectionId, state] of Object.entries(previous)) {
+          if (sectionIds.has(sectionId)) {
+            next[sectionId] = state;
+          }
+        }
+        return next;
+      });
+      return;
+    }
+
+    const maxPrefetchedSections = 8;
+    const bypassedSections = currentSummary.sections.filter((section) => section.isBypassed);
+    const paidSections = currentSummary.sections.filter(
+      (section) => !section.isBypassed && section.basePriceEur !== null && section.basePriceEur > 0,
+    );
+    let prefetchedCount = currentSummary.sections.filter((section) => states[section.id]).length;
+
+    for (const section of [...bypassedSections, ...paidSections]) {
       if (states[section.id]) continue;
+      if (!section.isBypassed && prefetchedCount >= maxPrefetchedSections) break;
+      prefetchedCount += 1;
       fetchBypassForSection(section.id);
     }
   });
@@ -679,7 +706,7 @@ const HomePage = () => {
     role: "origin" | "stop" | "destination",
     point: { lat: number; lon: number },
   ) => {
-    void reverseGeocode({ data: point }).then((place) => {
+    const applyPlace = (place: PlaceSuggestion) => {
       if (role === "origin") {
         setOrigin(place);
       } else if (role === "destination") {
@@ -688,7 +715,19 @@ const HomePage = () => {
         stopIdCounter += 1;
         setStops((prev) => [...prev, { id: `stop-${stopIdCounter}`, place }]);
       }
-    });
+    };
+
+    void reverseGeocode({ data: point })
+      .then(applyPlace)
+      .catch(() => {
+        applyPlace({
+          id: `pin-${point.lon.toFixed(4)}-${point.lat.toFixed(4)}`,
+          label: `${point.lat.toFixed(4)}, ${point.lon.toFixed(4)}`,
+          subtitle: "Point sur la carte",
+          lat: point.lat,
+          lon: point.lon,
+        });
+      });
   };
 
   const handleCopyShareLink = async (): Promise<boolean> => {
@@ -813,6 +852,8 @@ const HomePage = () => {
           onToggleBypassSection={handleToggleBypassSection}
           onSelectSection={(id, fromMap) => handleSelectSection(id, fromMap)}
           onHoverSection={(id) => setHoveredSectionId(id)}
+          mobileSheetMode={mobileSheetMode()}
+          onClearSelection={() => setSelectedSectionId(null)}
           onMapPickPoint={handleMapPickPoint}
           canUndo={undoStack().length > 0}
           onUndo={handleUndo}

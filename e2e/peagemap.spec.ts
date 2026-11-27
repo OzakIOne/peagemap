@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { z } from "zod";
 
 const PARIS_LYON_COORDS: Array<[number, number]> = [
   [2.3522, 48.8566],
@@ -109,6 +110,144 @@ const mockExternalRoutingApis = async (page: Page) => {
   );
 };
 
+const LYON_GRENOBLE_URL = "/?from=Lyon%7C45.75781%7C4.83201&to=Grenoble%7C45.18756%7C5.73578";
+
+// Passes through the Chesnes open barrier and the AREA plazas of the St Quentin -> Voreppe run.
+const LYON_GRENOBLE_HIGHWAY_COORDS: Array<[number, number]> = [
+  [4.83201, 45.75781],
+  [4.95, 45.64],
+  [5.057222, 45.651278],
+  [5.09793, 45.65556],
+  [5.12006, 45.64837],
+  [5.13417, 45.642044],
+  [5.16447, 45.62846],
+  [5.23447, 45.6051],
+  [5.30024, 45.58226],
+  [5.42884, 45.56187],
+  [5.47302, 45.3841],
+  [5.60283, 45.32349],
+  [5.62169, 45.28319],
+  [5.73578, 45.18756],
+];
+
+const LYON_GRENOBLE_TOLL_FREE_COORDS: Array<[number, number]> = [
+  [4.83201, 45.75781],
+  [5.05, 45.5],
+  [5.4, 45.3],
+  [5.73578, 45.18756],
+];
+
+const EMPTY_MAP_STYLE = { version: 8, name: "Playwright test style", sources: {}, layers: [] };
+
+const ValhallaRequestBodySchema = z.object({
+  locations: z.array(z.object({ lat: z.number(), lon: z.number() })),
+});
+
+const distanceKmBetween = (
+  from: { lat: number; lon: number },
+  to: { lat: number; lon: number },
+): number => {
+  const earthRadiusKm = 6371.0088;
+  const toRadians = Math.PI / 180;
+  const deltaLat = (to.lat - from.lat) * toRadians;
+  const deltaLon = (to.lon - from.lon) * toRadians;
+  const squaredChord =
+    Math.sin(deltaLat / 2) ** 2 +
+    Math.cos(from.lat * toRadians) * Math.cos(to.lat * toRadians) * Math.sin(deltaLon / 2) ** 2;
+  return 2 * earthRadiusKm * Math.asin(Math.min(1, Math.sqrt(squaredChord)));
+};
+
+const mockMapStyleRequests = async (page: Page) => {
+  await page.route(/https:\/\/(basemaps\.cartocdn\.com|tiles\.openfreemap\.org)\/.*/, (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify(EMPTY_MAP_STYLE),
+    }),
+  );
+};
+
+const mockLyonGrenobleRoutingApis = async (page: Page) => {
+  await page.route(
+    /https:\/\/(router\.project-osrm\.org|routing\.openstreetmap\.de)\/.*/,
+    (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          code: "Ok",
+          routes: [
+            {
+              distance: 108_392.5,
+              duration: 4_974.5,
+              geometry: { coordinates: LYON_GRENOBLE_HIGHWAY_COORDS },
+            },
+          ],
+        }),
+      }),
+  );
+
+  await page.route("https://valhalla1.openstreetmap.de/route", (route) => {
+    const parsedBody = ValhallaRequestBodySchema.safeParse(route.request().postDataJSON());
+    const locations = parsedBody.success ? parsedBody.data.locations : [];
+    const from = locations[0];
+    const to = locations[1];
+    if (!from || !to) {
+      return route.fulfill({
+        status: 400,
+        contentType: "application/json",
+        body: JSON.stringify({ error: "missing locations" }),
+      });
+    }
+
+    const segmentKm = distanceKmBetween(from, to);
+    const segmentShape = encodePolyline6([
+      [from.lon, from.lat],
+      [to.lon, to.lat],
+    ]);
+
+    // Barrier detours stay under 15 km, the St Quentin -> Voreppe detour is ~63 km, the full toll-free route ~108 km.
+    if (segmentKm < 15) {
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          trip: { summary: { length: 6.5, time: 246 }, legs: [{ shape: segmentShape }] },
+        }),
+      });
+    }
+
+    if (segmentKm < 80) {
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          trip: { summary: { length: 92.16, time: 6_915.503 }, legs: [{ shape: segmentShape }] },
+        }),
+      });
+    }
+
+    return route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        trip: {
+          summary: { length: 122.8, time: 8_430 },
+          legs: [{ shape: encodePolyline6(LYON_GRENOBLE_TOLL_FREE_COORDS) }],
+        },
+      }),
+    });
+  });
+
+  await page.route("https://photon.komoot.io/**", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ features: [] }),
+    }),
+  );
+};
+
 test.describe("PeageMap E2E", () => {
   test("loads dataset, computes Paris -> Lyon tolls, and renders map markers", async ({ page }) => {
     const pageErrors: string[] = [];
@@ -204,6 +343,115 @@ test.describe("PeageMap E2E", () => {
 
     await expect(page.getByText("Erreur applicative")).toHaveCount(0);
     await expect(page.getByRole("heading", { name: "PeageMap" })).toBeVisible();
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("Lyon -> Grenoble keeps the measured hourly cost stable through bypass toggles", async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on("pageerror", (error) => pageErrors.push(error.message));
+
+    await mockLyonGrenobleRoutingApis(page);
+    await mockMapStyleRequests(page);
+    await page.goto(LYON_GRENOBLE_URL);
+
+    const closedSectionCard = page.locator("[data-section-id]").filter({ hasText: "11,00 €" });
+    await expect(closedSectionCard).toHaveCount(1);
+    await expect(closedSectionCard).toContainText("Gain autoroute : +66 min");
+    await expect(closedSectionCard).toContainText("10,00 €/h gagnée");
+    await expect(closedSectionCard).not.toContainText("~10,00");
+    await expect(closedSectionCard).not.toContainText("30,00");
+
+    await closedSectionCard.getByRole("button", { name: "Éviter par nationale" }).click();
+    await expect(closedSectionCard).toContainText("Détour réel : +66 min");
+    await expect(closedSectionCard).toContainText("10,00 €/h gagnée");
+
+    await closedSectionCard.getByRole("button", { name: "Reprendre l’autoroute" }).click();
+    await expect(closedSectionCard).toContainText("Gain autoroute : +66 min");
+    await expect(closedSectionCard).toContainText("10,00 €/h gagnée");
+
+    const openBarrierCard = page.locator("[data-section-id]").filter({ hasText: "2,30 €" });
+    await expect(openBarrierCard).toHaveCount(1);
+    await expect(openBarrierCard).toContainText("Gain autoroute : 0 min");
+    await expect(openBarrierCard).not.toContainText("€/h");
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("map interactions keep sidebar selection, popups, and style toggles consistent", async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on("pageerror", (error) => pageErrors.push(error.message));
+
+    await mockLyonGrenobleRoutingApis(page);
+    await mockMapStyleRequests(page);
+    await page.goto(LYON_GRENOBLE_URL);
+
+    const mapRegion = page.locator(".maplibregl-map");
+    await expect(mapRegion.locator(".maplibregl-marker").first()).toBeVisible({ timeout: 15_000 });
+
+    await page.getByRole("button", { name: /Sorties malines/ }).click();
+    await expect(page.locator("[data-section-id]")).toHaveCount(0);
+
+    await mapRegion.locator('button[title*="→ Voreppe"]').click();
+    await expect(page.getByRole("button", { name: /Sections \(/ })).toHaveClass(
+      /bg-slate-800 text-white/,
+    );
+
+    const closedSectionCard = page.locator("[data-section-id]").filter({ hasText: "11,00 €" });
+    await expect(closedSectionCard).toHaveClass(/border-sky-400\/80/);
+
+    await closedSectionCard.getByRole("button").first().click();
+    await expect(mapRegion.locator('button[title*="→ Voreppe"]')).toHaveClass(/ring-2/);
+
+    await page.getByRole("button", { name: "Classe 2" }).click();
+    await expect(mapRegion.locator('button[title*="→ Voreppe"]')).toHaveClass(/ring-2/);
+
+    const openBarrierDot = mapRegion.locator('button[title^="Barrière fixe :"]');
+    await expect(openBarrierDot).toHaveCount(1);
+    await openBarrierDot.click();
+    const popup = page.locator(".maplibregl-popup");
+    await expect(popup).toBeVisible();
+    await expect(popup).toContainText("Chesnes");
+
+    await page.getByRole("button", { name: "Carte claire" }).click();
+    await expect(mapRegion.locator(".maplibregl-marker").first()).toBeVisible();
+    await page.getByRole("button", { name: "Carte sombre" }).click();
+    await expect(mapRegion.locator(".maplibregl-marker").first()).toBeVisible();
+
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("mobile layout keeps map controls and markers clear of the bottom sheet", async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on("pageerror", (error) => pageErrors.push(error.message));
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await mockLyonGrenobleRoutingApis(page);
+    await mockMapStyleRequests(page);
+    await page.goto(LYON_GRENOBLE_URL);
+
+    const zoomIn = page.locator(".maplibregl-ctrl-zoom-in");
+    await expect(zoomIn).toBeVisible({ timeout: 15_000 });
+
+    const zoomControlHit = await zoomIn.evaluate((element) => {
+      const rect = element.getBoundingClientRect();
+      const target = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+      return target?.closest(".maplibregl-ctrl-zoom-in") === element;
+    });
+    expect(zoomControlHit).toBe(true);
+
+    const sheet = page.locator("aside");
+    await expect(sheet).toBeVisible();
+    const markerOverSheet = await sheet.evaluate((element) => {
+      const rect = element.getBoundingClientRect();
+      const target = document.elementFromPoint(rect.x + rect.width / 2, rect.y + 40);
+      return target !== null && target.closest(".maplibregl-marker") !== null;
+    });
+    expect(markerOverSheet).toBe(false);
     expect(pageErrors).toEqual([]);
   });
 });
