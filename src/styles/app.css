@@ -138,6 +138,18 @@
   border-right-color: rgba(15, 23, 42, 0.96) !important;
 }
 
+.maplibregl-popup {
+  z-index: 40;
+}
+
+@media (max-width: 1023px) {
+  .maplibregl-ctrl-bottom-left,
+  .maplibregl-ctrl-bottom-right {
+    bottom: var(--map-sheet-offset, 0px);
+    transition: bottom 200ms ease-out;
+  }
+}
+
 .maplibregl-ctrl-scale {
   background: rgba(2, 6, 23, 0.78) !important;
   color: #cbd5e1 !important;

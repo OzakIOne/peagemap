@@ -1,7 +1,7 @@
 import { LocateFixed, Moon, Sun, Undo2 } from "lucide-solid";
 import type * as maplibregl from "maplibre-gl";
 import maplibreWorkerCode from "maplibre-gl/dist/maplibre-gl-worker.mjs?raw";
-import { Show, createEffect, createSignal, onCleanup, onMount } from "solid-js";
+import { Show, createEffect, createSignal, onCleanup, onMount, untrack } from "solid-js";
 import {
   SPLIT_EXTRA_MINUTES,
   evaluateIntermediateSplitCandidates,
@@ -36,6 +36,33 @@ interface LineFeatureCollection {
 
 const DARK_STYLE_URL = "https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json";
 const LIGHT_STYLE_URL = "https://tiles.openfreemap.org/styles/liberty";
+const MOBILE_LAYOUT_BREAKPOINT_PX = 1024;
+const STYLE_LOAD_FALLBACK_MS = 3000;
+
+type MobileSheetMode = "peek" | "half" | "full";
+
+const MOBILE_SHEET_OFFSET_BY_MODE: Record<MobileSheetMode, string> = {
+  peek: "144px",
+  half: "58dvh",
+  full: "85dvh",
+};
+
+const resolveMobileSheetMode = (mode: MobileSheetMode | undefined): MobileSheetMode =>
+  mode ?? "half";
+
+const getMobileSheetInsetPx = (mode: MobileSheetMode | undefined): number => {
+  if (typeof window === "undefined" || window.innerWidth >= MOBILE_LAYOUT_BREAKPOINT_PX) return 0;
+  const resolved = resolveMobileSheetMode(mode);
+  if (resolved === "peek") return 144;
+  return Math.round(window.innerHeight * (resolved === "full" ? 0.85 : 0.58));
+};
+
+const readFeatureId = (feature: maplibregl.MapGeoJSONFeature | undefined): string | null => {
+  if (!feature) return null;
+  if (typeof feature.id === "string") return feature.id;
+  const propertyId = feature.properties?.id;
+  return typeof propertyId === "string" ? propertyId : null;
+};
 
 export interface TollMapProps {
   dataset: TollDataset | null;
@@ -61,6 +88,8 @@ export interface TollMapProps {
   onToggleBypassSection: (sectionId: string) => void;
   onSelectSection: (sectionId: string, fromMap?: boolean) => void;
   onHoverSection: (sectionId: string | null) => void;
+  mobileSheetMode?: MobileSheetMode;
+  onClearSelection?: () => void;
   onMapPickPoint?: (
     role: "origin" | "stop" | "destination",
     point: { lat: number; lon: number },
@@ -125,12 +154,21 @@ export const TollMap = (props: TollMapProps) => {
   let sectionPillElements = new Map<string, HTMLButtonElement>();
   let zoomLabelElements: Array<{ el: HTMLElement; compactText: string; fullText: string }> = [];
   let activePopup: maplibregl.Popup | null = null;
+  let highlightedIds = new Set<string>();
+  let detachCanvasHover: (() => void) | null = null;
+  let interactionsAttached = false;
   let lastFittedKey = "";
+  let lastTollFreeFitKey = "";
+  let lastBypassDetourFitKey = "";
+  let lastHandledFocusToken = 0;
   let styleVersion = 0;
   let disposed = false;
 
   const [mapReady, setMapReady] = createSignal(false);
   const [darkStyle, setDarkStyle] = createSignal(true);
+
+  const mobileSheetOffset = () =>
+    MOBILE_SHEET_OFFSET_BY_MODE[resolveMobileSheetMode(props.mobileSheetMode)];
 
   const clearMarkers = () => {
     activePopup?.remove();
@@ -148,6 +186,12 @@ export const TollMap = (props: TollMapProps) => {
     for (const entry of zoomLabelElements) {
       entry.el.textContent = showFull ? entry.fullText : entry.compactText;
     }
+  };
+
+  const getFitBottomPadding = (map: maplibregl.Map, desktopPadding: number): number => {
+    const sheetInset = getMobileSheetInsetPx(props.mobileSheetMode);
+    if (sheetInset === 0) return desktopPadding;
+    return Math.max(64, Math.min(sheetInset + 24, map.getContainer().clientHeight - 160));
   };
 
   const fitRouteBounds = (includeTollFree: boolean) => {
@@ -178,9 +222,12 @@ export const TollMap = (props: TollMapProps) => {
 
     const isMobile = typeof window !== "undefined" && window.innerWidth < 1024;
     map.fitBounds(bounds, {
-      padding: isMobile
-        ? { top: 64, bottom: 220, left: 32, right: 32 }
-        : { top: 64, bottom: 64, left: 64, right: 64 },
+      padding: {
+        top: 64,
+        bottom: getFitBottomPadding(map, 64),
+        left: isMobile ? 32 : 64,
+        right: isMobile ? 32 : 64,
+      },
       maxZoom: 12,
       duration: 550,
     });
@@ -251,6 +298,7 @@ export const TollMap = (props: TollMapProps) => {
     if (!map.getSource("toll-sections")) {
       map.addSource("toll-sections", {
         type: "geojson",
+        promoteId: "id",
         data: emptyFeatureCollection(),
       });
       map.addLayer({
@@ -260,7 +308,7 @@ export const TollMap = (props: TollMapProps) => {
         layout: { "line-cap": "round", "line-join": "round" },
         paint: {
           "line-color": palette.casing,
-          "line-width": ["case", ["get", "isHighlighted"], 11, 8.5],
+          "line-width": ["case", ["boolean", ["feature-state", "highlighted"], false], 11, 8.5],
           "line-opacity": ["case", ["get", "isBypassed"], 0.3, 0.85],
         },
       });
@@ -278,7 +326,14 @@ export const TollMap = (props: TollMapProps) => {
             palette.split,
             palette.standard,
           ],
-          "line-width": ["case", ["get", "isBypassed"], 3.5, ["get", "isHighlighted"], 7.5, 5.5],
+          "line-width": [
+            "case",
+            ["get", "isBypassed"],
+            3.5,
+            ["boolean", ["feature-state", "highlighted"], false],
+            7.5,
+            5.5,
+          ],
           "line-opacity": ["case", ["get", "isBypassed"], 0.4, 1],
         },
       });
@@ -298,6 +353,7 @@ export const TollMap = (props: TollMapProps) => {
     if (!map.getSource("bypass-detours")) {
       map.addSource("bypass-detours", {
         type: "geojson",
+        promoteId: "id",
         data: emptyFeatureCollection(),
       });
       map.addLayer({
@@ -307,7 +363,7 @@ export const TollMap = (props: TollMapProps) => {
         layout: { "line-cap": "round", "line-join": "round" },
         paint: {
           "line-color": palette.casing,
-          "line-width": ["case", ["get", "isHighlighted"], 11, 8.5],
+          "line-width": ["case", ["boolean", ["feature-state", "highlighted"], false], 11, 8.5],
           "line-opacity": 0.9,
         },
       });
@@ -318,7 +374,7 @@ export const TollMap = (props: TollMapProps) => {
         layout: { "line-cap": "round", "line-join": "round" },
         paint: {
           "line-color": palette.detour,
-          "line-width": ["case", ["get", "isHighlighted"], 7.5, 5.5],
+          "line-width": ["case", ["boolean", ["feature-state", "highlighted"], false], 7.5, 5.5],
           "line-opacity": 0.98,
         },
       });
@@ -336,29 +392,123 @@ export const TollMap = (props: TollMapProps) => {
     }
   };
 
+  const resetHoverState = (map: maplibregl.Map) => {
+    map.getCanvas().style.cursor = "";
+    props.onHoverSection(null);
+  };
+
   const attachLayerInteractions = (map: maplibregl.Map) => {
-    const clickableLayers = ["toll-sections-hit", "bypass-detours-hit"] as const;
+    if (interactionsAttached) return;
+    interactionsAttached = true;
+
+    const clickableLayers = ["bypass-detours-hit", "toll-sections-hit"];
+    const existingClickableLayers = () =>
+      clickableLayers.filter((layerId) => map.getLayer(layerId) !== undefined);
+
+    map.on("click", (event) => {
+      const renderedFeatures = map.queryRenderedFeatures(event.point, {
+        layers: existingClickableLayers(),
+      });
+      const bypassHit = renderedFeatures.find(
+        (feature) => feature.layer?.id === "bypass-detours-hit",
+      );
+      const sectionHit = renderedFeatures.find(
+        (feature) => feature.layer?.id === "toll-sections-hit",
+      );
+      const featureId = readFeatureId(bypassHit ?? sectionHit);
+      if (featureId) {
+        props.onSelectSection(featureId, true);
+        return;
+      }
+      props.onClearSelection?.();
+    });
+
     for (const layerId of clickableLayers) {
-      map.on("click", layerId, (event) => {
-        const feature = event.features?.[0];
-        const id = feature?.properties?.id;
-        if (typeof id === "string") {
-          props.onSelectSection(id, true);
-        }
-      });
-      map.on("mouseenter", layerId, (event) => {
+      map.on("mousemove", layerId, (event) => {
+        const featureId = readFeatureId(event.features?.[0]);
+        if (!featureId) return;
         map.getCanvas().style.cursor = "pointer";
-        const feature = event.features?.[0];
-        const id = feature?.properties?.id;
-        if (typeof id === "string") {
-          props.onHoverSection(id);
-        }
+        props.onHoverSection(featureId);
       });
-      map.on("mouseleave", layerId, () => {
-        map.getCanvas().style.cursor = "";
-        props.onHoverSection(null);
+
+      map.on("mouseleave", layerId, (event) => {
+        const remainingFeatures = map.queryRenderedFeatures(event.point, {
+          layers: existingClickableLayers(),
+        });
+        if (remainingFeatures.length > 0) return;
+        resetHoverState(map);
       });
     }
+
+    const canvas = map.getCanvas();
+    const handleCanvasMouseLeave = () => {
+      resetHoverState(map);
+    };
+    canvas.addEventListener("mouseleave", handleCanvasMouseLeave);
+    detachCanvasHover = () => {
+      canvas.removeEventListener("mouseleave", handleCanvasMouseLeave);
+      detachCanvasHover = null;
+    };
+  };
+
+  const syncPillHighlights = (input: { selectedId: string | null; hoveredId: string | null }) => {
+    for (const [sectionId, pill] of sectionPillElements.entries()) {
+      const baseClass = pill.dataset.baseClass ?? "";
+      const isHighlighted = sectionId === input.selectedId || sectionId === input.hoveredId;
+      pill.className = isHighlighted
+        ? `${baseClass} ring-2 ring-white scale-110`
+        : `${baseClass} hover:scale-105`;
+    }
+  };
+
+  const setFeatureHighlight = (sourceName: string, sectionId: string, highlighted: boolean) => {
+    const map = mapInstance;
+    if (!map || !map.isStyleLoaded() || !map.getSource(sourceName)) return;
+    map.setFeatureState({ source: sourceName, id: sectionId }, { highlighted });
+  };
+
+  const updateFeatureHighlights = (input: {
+    selectedId: string | null;
+    hoveredId: string | null;
+  }) => {
+    const nextHighlightedIds = new Set<string>();
+    if (input.selectedId) nextHighlightedIds.add(input.selectedId);
+    if (input.hoveredId) nextHighlightedIds.add(input.hoveredId);
+    for (const sectionId of highlightedIds) {
+      if (nextHighlightedIds.has(sectionId)) continue;
+      setFeatureHighlight("toll-sections", sectionId, false);
+      setFeatureHighlight("bypass-detours", sectionId, false);
+    }
+    for (const sectionId of nextHighlightedIds) {
+      setFeatureHighlight("toll-sections", sectionId, true);
+      setFeatureHighlight("bypass-detours", sectionId, true);
+    }
+    highlightedIds = nextHighlightedIds;
+  };
+
+  const syncHighlights = () => {
+    const selectedId = props.selectedSectionId;
+    const hoveredId = props.hoveredSectionId;
+    syncPillHighlights({ selectedId, hoveredId });
+    updateFeatureHighlights({ selectedId, hoveredId });
+  };
+
+  const mountPopup = (
+    map: maplibregl.Map,
+    ml: typeof maplibregl,
+    lngLat: [number, number],
+    content: HTMLElement,
+    offsetPx: number,
+  ) => {
+    activePopup?.remove();
+    const popup = new ml.Popup({ closeButton: true, closeOnClick: true, offset: offsetPx })
+      .setLngLat(lngLat)
+      .setDOMContent(content)
+      .addTo(map);
+    activePopup = popup;
+    popup.on("close", () => {
+      if (activePopup === popup) activePopup = null;
+    });
   };
 
   onMount(() => {
@@ -368,6 +518,8 @@ export const TollMap = (props: TollMapProps) => {
     onCleanup(() => {
       disposed = true;
       resizeObserver?.disconnect();
+      detachCanvasHover?.();
+      detachCanvasHover = null;
       clearMarkers();
       mapInstance?.remove();
       mapInstance = null;
@@ -407,7 +559,6 @@ export const TollMap = (props: TollMapProps) => {
       map.on("contextmenu", (event) => {
         if (!props.onMapPickPoint) return;
         event.preventDefault();
-        activePopup?.remove();
 
         const popupEl = document.createElement("div");
         popupEl.className = "min-w-[185px] space-y-1.5 text-xs";
@@ -461,10 +612,7 @@ export const TollMap = (props: TollMapProps) => {
 
         popupEl.append(actions);
 
-        activePopup = new ml.Popup({ closeButton: true, closeOnClick: true, offset: 8 })
-          .setLngLat(event.lngLat)
-          .setDOMContent(popupEl)
-          .addTo(map);
+        mountPopup(map, ml, [event.lngLat.lng, event.lngLat.lat], popupEl, 8);
       });
 
       map.on("load", () => {
@@ -485,11 +633,11 @@ export const TollMap = (props: TollMapProps) => {
     })();
   });
 
-  // Effect 1: Sync GeoJSON route & section lines
+  // Effect 1: Sync GeoJSON route & section lines (never depends on selection/hover)
   createEffect(() => {
     if (!mapReady()) return;
     const map = mapInstance;
-    if (!map) return;
+    if (!map || !map.isStyleLoaded()) return;
 
     ensureRouteLayers(map, darkStyle());
 
@@ -526,8 +674,6 @@ export const TollMap = (props: TollMapProps) => {
             id: section.id,
             isBypassed: section.isBypassed,
             isSplit: section.isSplitStart || section.isSplitEnd,
-            isHighlighted:
-              props.selectedSectionId === section.id || props.hoveredSectionId === section.id,
           }),
         );
       void sectionSource.setData({
@@ -547,11 +693,7 @@ export const TollMap = (props: TollMapProps) => {
               ? state.detour.coordinates
               : section.coordinates;
           if (coords.length < 2) return null;
-          return lineFeature(coords, {
-            id: section.id,
-            isHighlighted:
-              props.selectedSectionId === section.id || props.hoveredSectionId === section.id,
-          });
+          return lineFeature(coords, { id: section.id });
         })
         .filter((feature): feature is LineFeature => feature !== null);
 
@@ -560,6 +702,8 @@ export const TollMap = (props: TollMapProps) => {
         features: detourFeatures,
       });
     }
+
+    untrack(syncHighlights);
   });
 
   // Effect 2: Sync DOM markers (independent of selectedSectionId/hoveredSectionId)
@@ -638,7 +782,10 @@ export const TollMap = (props: TollMapProps) => {
         : section.basePriceEur !== null
           ? formatEur(section.effectivePriceEur)
           : "N/C";
-      pill.title = `${section.fromPlaza.plaza.name} → ${section.toPlaza.plaza.name} (${section.highway})`;
+      pill.title =
+        section.kind === "open"
+          ? `Péage ${section.fromPlaza.plaza.name} (${section.highway}) — Barrière fixe`
+          : `${section.fromPlaza.plaza.name} → ${section.toPlaza.plaza.name} (${section.highway})`;
       pill.addEventListener("click", (event) => {
         event.stopPropagation();
         props.onSelectSection(section.id, true);
@@ -648,8 +795,10 @@ export const TollMap = (props: TollMapProps) => {
 
       sectionPillElements.set(section.id, pill);
 
+      const pillOffset: [number, number] = section.kind === "open" ? [0, -24] : [0, 0];
+
       activeMarkers.push(
-        new ml.Marker({ element: wrapMarkerNode(pill, 20), anchor: "center" })
+        new ml.Marker({ element: wrapMarkerNode(pill, 20), anchor: "center", offset: pillOffset })
           .setLngLat(midCoord)
           .addTo(map),
       );
@@ -667,14 +816,21 @@ export const TollMap = (props: TollMapProps) => {
 
         const dot = document.createElement("button");
         dot.type = "button";
-        dot.className = isBypassed
-          ? "h-3.5 w-3.5 cursor-pointer rounded-full border-2 border-amber-300 bg-amber-950 shadow-md transition-transform duration-150 hover:scale-125"
-          : "h-4 w-4 cursor-pointer rounded-full border-2 border-white bg-sky-500 shadow-lg transition-transform duration-150 hover:scale-125";
+        dot.className =
+          "flex h-6 w-6 cursor-pointer items-center justify-center transition-transform duration-150 hover:scale-125";
         dot.title = `Barrière fixe : ${matched.plaza.name} (${matched.plaza.highway})`;
+
+        const dotVisual = document.createElement("span");
+        dotVisual.className = isBypassed
+          ? "h-3.5 w-3.5 rounded-full border-2 border-amber-300 bg-amber-950 shadow-md"
+          : "h-4 w-4 rounded-full border-2 border-white bg-sky-500 shadow-lg";
+        dot.append(dotVisual);
+
+        dot.addEventListener("mouseenter", () => props.onHoverSection(sectionId));
+        dot.addEventListener("mouseleave", () => props.onHoverSection(null));
 
         dot.addEventListener("click", (event) => {
           event.stopPropagation();
-          activePopup?.remove();
 
           const popupEl = document.createElement("div");
           popupEl.className = "min-w-[205px] space-y-2 text-xs";
@@ -701,10 +857,7 @@ export const TollMap = (props: TollMapProps) => {
           });
           popupEl.append(btn);
 
-          activePopup = new ml.Popup({ closeButton: true, closeOnClick: true, offset: 12 })
-            .setLngLat([matched.plaza.lon, matched.plaza.lat])
-            .setDOMContent(popupEl)
-            .addTo(map);
+          mountPopup(map, ml, [matched.plaza.lon, matched.plaza.lat], popupEl, 12);
         });
 
         activeMarkers.push(
@@ -763,7 +916,10 @@ export const TollMap = (props: TollMapProps) => {
         } else if (isEntry || isExit) {
           zIndex = 22;
           dot.className =
-            "h-4 w-4 cursor-pointer rounded-full border-2 border-white bg-sky-500 shadow-lg transition-transform duration-150 hover:scale-125";
+            "flex h-6 w-6 cursor-pointer items-center justify-center transition-transform duration-150 hover:scale-125";
+          const dotVisual = document.createElement("span");
+          dotVisual.className = "h-4 w-4 rounded-full border-2 border-white bg-sky-500 shadow-lg";
+          dot.append(dotVisual);
           dot.title = `${isEntry ? "Entrée autoroute" : "Sortie autoroute"} : ${matched.plaza.name} (${matched.plaza.highway})`;
         } else if (isSplit) {
           zIndex = 25;
@@ -777,18 +933,25 @@ export const TollMap = (props: TollMapProps) => {
         } else if (isOutside) {
           zIndex = 10;
           dot.className =
-            "h-2.5 w-2.5 cursor-pointer rounded-full border border-amber-300/70 bg-amber-950/90 opacity-80 shadow transition-transform duration-150 hover:scale-150 hover:bg-sky-400";
+            "flex h-6 w-6 cursor-pointer items-center justify-center transition-transform duration-150 hover:scale-150";
+          const dotVisual = document.createElement("span");
+          dotVisual.className =
+            "h-2.5 w-2.5 rounded-full border border-amber-300/70 bg-amber-950/90 opacity-80 shadow transition-colors duration-150 hover:bg-sky-400";
+          dot.append(dotVisual);
           dot.title = `${matched.plaza.name} (${matched.plaza.highway}) — Hors péage (cliquer pour choisir)`;
         } else {
           zIndex = 12;
           dot.className =
-            "h-3.5 w-3.5 cursor-pointer rounded-full border-2 border-slate-200/85 bg-slate-900/95 shadow-md transition-transform duration-150 hover:scale-140 hover:border-emerald-300 hover:bg-emerald-500";
+            "flex h-6 w-6 cursor-pointer items-center justify-center transition-transform duration-150 hover:scale-125";
+          const dotVisual = document.createElement("span");
+          dotVisual.className =
+            "h-3.5 w-3.5 rounded-full border-2 border-slate-200/85 bg-slate-900/95 shadow-md transition-colors duration-150 hover:border-emerald-300 hover:bg-emerald-500";
+          dot.append(dotVisual);
           dot.title = `${matched.plaza.name} (${matched.plaza.highway}) — Cliquer pour entrer, sortir ou faire une sortie/ré-entrée`;
         }
 
         dot.addEventListener("click", (event) => {
           event.stopPropagation();
-          activePopup?.remove();
 
           const popupEl = document.createElement("div");
           popupEl.className = "min-w-[215px] space-y-2 text-xs";
@@ -865,14 +1028,7 @@ export const TollMap = (props: TollMapProps) => {
 
           popupEl.append(actions);
 
-          activePopup = new ml.Popup({
-            closeButton: true,
-            closeOnClick: true,
-            offset: 12,
-          })
-            .setLngLat([matched.plaza.lon, matched.plaza.lat])
-            .setDOMContent(popupEl)
-            .addTo(map);
+          mountPopup(map, ml, [matched.plaza.lon, matched.plaza.lat], popupEl, 12);
         });
 
         activeMarkers.push(
@@ -882,62 +1038,103 @@ export const TollMap = (props: TollMapProps) => {
         );
       }
     }
+
+    untrack(() =>
+      syncPillHighlights({
+        selectedId: props.selectedSectionId,
+        hoveredId: props.hoveredSectionId,
+      }),
+    );
   });
 
-  // Effect 3: Lightweight pill selection/hover ring update without rebuilding markers
+  // Effect 3: Lightweight pill + feature-state highlight sync without rebuilding markers
   createEffect(() => {
-    const selectedId = props.selectedSectionId;
-    const hoveredId = props.hoveredSectionId;
-    for (const [id, pill] of sectionPillElements.entries()) {
-      const base = pill.dataset.baseClass ?? "";
-      const isHighlighted = id === selectedId || id === hoveredId;
-      pill.className = isHighlighted
-        ? `${base} ring-2 ring-white scale-110`
-        : `${base} hover:scale-105`;
-    }
+    syncHighlights();
   });
 
-  // Effect 4: Fit route bounds when route changes
+  // Effect 4: Fit route bounds when the route, toll-free route or a detour lands
   createEffect(() => {
     if (!mapReady()) return;
+
     const stopsKey = props.stops.map((stop) => `${stop.lon},${stop.lat}`).join(";");
     const fitKey = `${props.origin?.lon ?? ""},${props.origin?.lat ?? ""}|${stopsKey}|${props.destination?.lon ?? ""},${props.destination?.lat ?? ""}|${props.highwayRoute?.distanceMeters ?? 0}`;
-    if (
-      props.highwayRoute &&
-      props.highwayRoute.coordinates.length > 1 &&
-      fitKey !== lastFittedKey
-    ) {
+
+    const routeReady = Boolean(props.highwayRoute && props.highwayRoute.coordinates.length > 1);
+    const routeChanged = routeReady && fitKey !== lastFittedKey;
+    if (routeChanged) {
       lastFittedKey = fitKey;
-      fitRouteBounds(props.showTollFree);
+      lastTollFreeFitKey = "";
+      lastBypassDetourFitKey = "";
     }
+
+    const tollFreeCoordinates = props.tollFreeRoute?.coordinates;
+    let tollFreeChanged = false;
+    if (!props.showTollFree) {
+      lastTollFreeFitKey = "";
+    } else if (tollFreeCoordinates && tollFreeCoordinates.length > 1) {
+      const tollFreeFitKey = `${fitKey}|${tollFreeCoordinates.length}`;
+      tollFreeChanged = tollFreeFitKey !== lastTollFreeFitKey;
+      if (tollFreeChanged) lastTollFreeFitKey = tollFreeFitKey;
+    }
+
+    const activeBypassDetourKey = props.sections
+      .filter((section) => section.isBypassed)
+      .filter((section) => props.bypassStates[section.id]?.status === "ready")
+      .map((section) => section.id)
+      .sort()
+      .join("|");
+    let bypassDetourChanged = false;
+    if (!activeBypassDetourKey) {
+      lastBypassDetourFitKey = "";
+    } else {
+      bypassDetourChanged = activeBypassDetourKey !== lastBypassDetourFitKey;
+      if (bypassDetourChanged) lastBypassDetourFitKey = activeBypassDetourKey;
+    }
+
+    if (!routeChanged && !tollFreeChanged && !bypassDetourChanged) return;
+    const includeTollFree = tollFreeChanged || props.showTollFree;
+    untrack(() => {
+      fitRouteBounds(includeTollFree);
+    });
   });
 
   // Effect 5: Smoothly focus a section when selected from the sidebar
   createEffect(() => {
     if (!mapReady()) return;
     const token = props.focusSectionToken;
-    const selectedId = props.selectedSectionId;
+    if (token === 0 || token === lastHandledFocusToken) return;
+
     const map = mapInstance;
     const ml = maplibreModule;
-    if (!token || !selectedId || !map || !ml) return;
+    if (!map || !ml) return;
+    lastHandledFocusToken = token;
 
-    const section = props.sections.find((s) => s.id === selectedId);
-    if (!section) return;
-    const state = section.isBypassed ? props.bypassStates[section.id] : undefined;
-    const coords =
-      state?.status === "ready" && state.detour.coordinates.length > 1
-        ? state.detour.coordinates
-        : section.coordinates;
-    if (coords.length < 2) return;
+    untrack(() => {
+      const selectedId = props.selectedSectionId;
+      if (!selectedId) return;
+      const section = props.sections.find((s) => s.id === selectedId);
+      if (!section) return;
+      const state = section.isBypassed ? props.bypassStates[section.id] : undefined;
+      const coords =
+        state?.status === "ready" && state.detour.coordinates.length > 1
+          ? state.detour.coordinates
+          : section.coordinates;
+      if (coords.length < 2) return;
 
-    const bounds = new ml.LngLatBounds();
-    for (const coord of coords) {
-      bounds.extend(coord);
-    }
-    map.fitBounds(bounds, {
-      padding: { top: 96, bottom: 96, left: 96, right: 96 },
-      maxZoom: 12.5,
-      duration: 450,
+      const bounds = new ml.LngLatBounds();
+      for (const coord of coords) {
+        bounds.extend(coord);
+      }
+      map.fitBounds(bounds, {
+        padding: {
+          top: 96,
+          bottom: getFitBottomPadding(map, 96),
+          left: 96,
+          right: 96,
+        },
+        maxZoom: 12.5,
+        duration: 450,
+      });
     });
   });
 
@@ -946,19 +1143,58 @@ export const TollMap = (props: TollMapProps) => {
     if (!map) return;
     const nextDark = !darkStyle();
     const requestVersion = ++styleVersion;
+    resetHoverState(map);
     setDarkStyle(nextDark);
     setMapReady(false);
-    map.setStyle(nextDark ? DARK_STYLE_URL : LIGHT_STYLE_URL);
-    map.once("style.load", () => {
-      if (disposed || requestVersion !== styleVersion) return;
+
+    let settled = false;
+    let fallbackTimer = 0;
+
+    const applyLayers = () => {
       ensureRouteLayers(map, nextDark);
-      attachLayerInteractions(map);
+      setMapReady(false);
       setMapReady(true);
-    });
+    };
+
+    const restoreLayers = () => {
+      if (settled || disposed || requestVersion !== styleVersion) return;
+      if (!map.isStyleLoaded()) return;
+      settled = true;
+      window.clearTimeout(fallbackTimer);
+      map.off("style.load", restoreLayers);
+      map.off("styledata", restoreLayers);
+      map.off("error", restoreLayers);
+      applyLayers();
+    };
+
+    const handleFallback = () => {
+      if (settled || disposed || requestVersion !== styleVersion) return;
+      if (map.isStyleLoaded()) {
+        restoreLayers();
+        return;
+      }
+      settled = true;
+      window.clearTimeout(fallbackTimer);
+      map.off("styledata", restoreLayers);
+      map.off("error", restoreLayers);
+      map.once("style.load", () => {
+        if (!disposed && requestVersion === styleVersion) applyLayers();
+      });
+      setMapReady(true);
+    };
+
+    map.once("style.load", restoreLayers);
+    map.on("styledata", restoreLayers);
+    map.on("error", restoreLayers);
+    fallbackTimer = window.setTimeout(handleFallback, STYLE_LOAD_FALLBACK_MS);
+    map.setStyle(nextDark ? DARK_STYLE_URL : LIGHT_STYLE_URL);
   };
 
   return (
-    <div class="relative h-full w-full">
+    <div
+      class="relative isolate z-0 h-full w-full"
+      style={`--map-sheet-offset: ${mobileSheetOffset()};`}
+    >
       <div
         ref={(el) => {
           containerRef = el;
@@ -1005,7 +1241,7 @@ export const TollMap = (props: TollMapProps) => {
         </div>
 
         <Show when={props.highwayRoute}>
-          <div class="pointer-events-auto hidden rounded-xl border border-slate-800/90 bg-slate-950/88 px-3 py-2 text-[11px] text-slate-300 shadow-lg backdrop-blur-md sm:block">
+          <div class="pointer-events-none hidden rounded-xl border border-slate-800/90 bg-slate-950/88 px-3 py-2 text-[11px] text-slate-300 shadow-lg backdrop-blur-md sm:block">
             <div class="flex items-center gap-2">
               <span class="h-2 w-4 rounded-full bg-sky-400" />
               <span>Autoroute directe</span>

@@ -16,7 +16,7 @@ import {
   Undo2,
   Zap,
 } from "lucide-solid";
-import { For, Show, createSignal } from "solid-js";
+import { For, Show, createEffect, createSignal } from "solid-js";
 import { computeEffectiveRouteMetrics } from "~/domain/toll-calculator";
 import {
   VEHICLE_CLASS_META,
@@ -115,6 +115,12 @@ const PROFILE_OPTIONS: Array<{ id: OptimizationProfile; label: string }> = [
 export const RouteSidebar = (props: RouteSidebarProps) => {
   const [activeTab, setActiveTab] = createSignal<"sections" | "splits">("sections");
 
+  createEffect(() => {
+    if (props.scrollToSelectedToken > 0) {
+      setActiveTab("sections");
+    }
+  });
+
   const highwayKm = () => (props.highwayRoute ? props.highwayRoute.distanceMeters / 1000 : 0);
   const highwayMinutes = () => (props.highwayRoute ? props.highwayRoute.durationSeconds / 60 : 0);
   const tollFreeKm = () => (props.tollFreeRoute ? props.tollFreeRoute.distanceMeters / 1000 : 0);
@@ -198,7 +204,7 @@ export const RouteSidebar = (props: RouteSidebarProps) => {
 
   return (
     <aside
-      class={`fixed inset-x-0 bottom-0 z-20 flex flex-col rounded-t-2xl border-t border-slate-800/90 bg-slate-950/96 shadow-2xl backdrop-blur-xl transition-[height] duration-200 ease-out lg:static lg:h-full lg:w-[416px] lg:shrink-0 lg:rounded-none lg:border-r lg:border-t-0 ${mobileHeightClass()}`}
+      class={`fixed inset-x-0 bottom-0 z-30 flex flex-col rounded-t-2xl border-t border-slate-800/90 bg-slate-950/96 shadow-2xl backdrop-blur-xl transition-[height] duration-200 ease-out lg:static lg:h-full lg:w-[416px] lg:shrink-0 lg:rounded-none lg:border-r lg:border-t-0 ${mobileHeightClass()}`}
     >
       {/* Mobile drag/toggle handle */}
       <button
