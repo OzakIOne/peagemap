@@ -129,6 +129,24 @@ export const findCoordIndexAtDistanceOffset = (params: {
   return 0;
 };
 
+const MAX_OVERLAP_SAMPLES = 200;
+const MAX_OVERLAP_REFERENCE_POINTS = 2000;
+const OVERLAP_SAMPLE_SPACING_KM = 0.5;
+
+const decimatePolyline = (
+  coordinates: Array<[number, number]>,
+  maxPoints: number,
+): Array<[number, number]> => {
+  if (coordinates.length <= maxPoints) return coordinates;
+  const step = (coordinates.length - 1) / (maxPoints - 1);
+  const sampled: Array<[number, number]> = [];
+  for (let index = 0; index < maxPoints; index += 1) {
+    const point = coordinates[Math.round(index * step)];
+    if (point) sampled.push(point);
+  }
+  return sampled;
+};
+
 export const samplePointsAlongPolyline = (params: {
   coordinates: Array<[number, number]>;
   fractions: number[];
@@ -170,4 +188,41 @@ export const samplePointsAlongPolyline = (params: {
     if (chosen) sampled.push(chosen);
   }
   return sampled;
+};
+
+export const measurePolylineOverlap = (params: {
+  subject: Array<[number, number]>;
+  reference: Array<[number, number]>;
+  toleranceKm: number;
+}): number => {
+  const { subject, reference, toleranceKm } = params;
+  if (subject.length === 0) return 0;
+  const referencePoints = decimatePolyline(reference, MAX_OVERLAP_REFERENCE_POINTS);
+  if (referencePoints.length < 2) return 1;
+
+  const subjectCumulative = buildCumulativeDistancesKm(subject);
+  const subjectKm = subjectCumulative[subjectCumulative.length - 1] ?? 0;
+  const sampleCount = Math.max(
+    2,
+    Math.min(MAX_OVERLAP_SAMPLES, Math.ceil(subjectKm / OVERLAP_SAMPLE_SPACING_KM)),
+  );
+  const samples = samplePointsAlongPolyline({
+    coordinates: subject,
+    fractions: Array.from({ length: sampleCount }, (_, index) => index / (sampleCount - 1)),
+  });
+
+  const cumulativeDistancesKm = buildCumulativeDistancesKm(referencePoints);
+  let nearCount = 0;
+  for (const point of samples) {
+    const projection = projectPointToRoute({
+      lat: point[1],
+      lon: point[0],
+      coordinates: referencePoints,
+      cumulativeDistancesKm,
+    });
+    if (projection.distanceFromRouteKm <= toleranceKm) {
+      nearCount += 1;
+    }
+  }
+  return nearCount / samples.length;
 };

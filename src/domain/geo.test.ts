@@ -3,6 +3,7 @@ import {
   buildCumulativeDistancesKm,
   findCoordIndexAtDistanceOffset,
   haversineKm,
+  measurePolylineOverlap,
   projectPointToRoute,
   samplePointsAlongPolyline,
 } from "./geo";
@@ -57,6 +58,30 @@ describe("geo", () => {
     });
     expect(forward).toBe(4);
     expect(backward).toBe(0);
+  });
+
+  it("measures the share of a polyline that runs along another one", () => {
+    const eastwardOneKm: Array<[number, number]> = straightLine.map(([lon, lat]) => [
+      lon + 0.013,
+      lat,
+    ]);
+
+    expect(
+      measurePolylineOverlap({ subject: straightLine, reference: straightLine, toleranceKm: 0.05 }),
+    ).toBe(1);
+    expect(
+      measurePolylineOverlap({
+        subject: eastwardOneKm,
+        reference: straightLine,
+        toleranceKm: 0.05,
+      }),
+    ).toBe(0);
+    expect(
+      measurePolylineOverlap({ subject: [], reference: straightLine, toleranceKm: 0.05 }),
+    ).toBe(0);
+    expect(
+      measurePolylineOverlap({ subject: straightLine, reference: [], toleranceKm: 0.05 }),
+    ).toBe(1);
   });
 
   it("samples points by distance fractions along a polyline", () => {

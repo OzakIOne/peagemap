@@ -13,6 +13,7 @@ import {
   evaluateRouteTolls,
   getFreeFlowPaymentUrl,
   getSplitExtraMinutes,
+  isBypassDetourDistinct,
   isFreeFlowPlaza,
   matchRouteTollUnits,
   optimizeTollSplits,
@@ -212,6 +213,32 @@ describe("toll-calculator", () => {
     expect(computeSectionHourlyRateEur({ priceEur: 15, savedMinutes: 20 })).toBe(45);
     expect(computeSectionHourlyRateEur({ priceEur: null, savedMinutes: 30 })).toBeNull();
     expect(computeSectionHourlyRateEur({ priceEur: 10, savedMinutes: 0 })).toBeNull();
+  });
+
+  it("rejects a toll-free detour that copies the motorway it is meant to replace", () => {
+    const detourAwayFromMotorway: Array<[number, number]> = sampleRoute.map(([lon, lat]) => [
+      lon,
+      lat - 0.02,
+    ]);
+
+    expect(
+      isBypassDetourDistinct({
+        detourCoordinates: detourAwayFromMotorway,
+        replacedHighwayCoordinates: sampleRoute,
+      }),
+    ).toBe(true);
+    expect(
+      isBypassDetourDistinct({
+        detourCoordinates: [...sampleRoute],
+        replacedHighwayCoordinates: sampleRoute,
+      }),
+    ).toBe(false);
+    expect(
+      isBypassDetourDistinct({
+        detourCoordinates: [[2.55, 48.45]],
+        replacedHighwayCoordinates: sampleRoute,
+      }),
+    ).toBe(false);
   });
 
   it("computes the highway span and bypass detour minutes from a real Lyon-Grenoble trip", () => {

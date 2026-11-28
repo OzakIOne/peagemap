@@ -1,4 +1,9 @@
-import { buildCumulativeDistancesKm, projectPointToRoute, sliceRouteCoordinates } from "./geo";
+import {
+  buildCumulativeDistancesKm,
+  measurePolylineOverlap,
+  projectPointToRoute,
+  sliceRouteCoordinates,
+} from "./geo";
 import type {
   BypassDetourState,
   ClosedTollRun,
@@ -903,6 +908,23 @@ export const computeHighwaySpanMinutes = (params: {
   const { replacedHighwayKm, routeDistanceKm, routeDurationMinutes } = params;
   if (replacedHighwayKm <= 0 || routeDistanceKm <= 0 || routeDurationMinutes <= 0) return 0;
   return (replacedHighwayKm / routeDistanceKm) * routeDurationMinutes;
+};
+
+const BYPASS_DETOUR_OVERLAP_TOLERANCE_KM = 0.08;
+const BYPASS_DETOUR_MAX_OVERLAP_SHARE = 0.85;
+
+export const isBypassDetourDistinct = (params: {
+  detourCoordinates: Array<[number, number]>;
+  replacedHighwayCoordinates: Array<[number, number]>;
+}): boolean => {
+  const { detourCoordinates, replacedHighwayCoordinates } = params;
+  if (detourCoordinates.length < 2) return false;
+  const overlapShare = measurePolylineOverlap({
+    subject: detourCoordinates,
+    reference: replacedHighwayCoordinates,
+    toleranceKm: BYPASS_DETOUR_OVERLAP_TOLERANCE_KM,
+  });
+  return overlapShare <= BYPASS_DETOUR_MAX_OVERLAP_SHARE;
 };
 
 export const computeBypassExtraMinutes = (params: {
