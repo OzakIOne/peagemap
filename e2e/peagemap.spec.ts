@@ -248,6 +248,92 @@ const mockLyonGrenobleRoutingApis = async (page: Page) => {
   );
 };
 
+const nearestHighwayIndex = (point: { lat: number; lon: number }): number => {
+  let bestIndex = 0;
+  let bestDistance = Number.POSITIVE_INFINITY;
+  LYON_GRENOBLE_HIGHWAY_COORDS.forEach(([lon, lat], index) => {
+    const distance = distanceKmBetween(point, { lat, lon });
+    if (distance < bestDistance) {
+      bestDistance = distance;
+      bestIndex = index;
+    }
+  });
+  return bestIndex;
+};
+
+// Valhalla cannot always leave a toll road when both endpoints sit on it: it then returns the
+// motorway itself. This mock reproduces that answer for every detour request.
+const mockLyonGrenobleMotorwayDetours = async (page: Page) => {
+  await page.route(
+    /https:\/\/(router\.project-osrm\.org|routing\.openstreetmap\.de)\/.*/,
+    (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          code: "Ok",
+          routes: [
+            {
+              distance: 108_392.5,
+              duration: 4_974.5,
+              geometry: { coordinates: LYON_GRENOBLE_HIGHWAY_COORDS },
+            },
+          ],
+        }),
+      }),
+  );
+
+  await page.route("https://valhalla1.openstreetmap.de/route", (route) => {
+    const parsedBody = ValhallaRequestBodySchema.safeParse(route.request().postDataJSON());
+    const locations = parsedBody.success ? parsedBody.data.locations : [];
+    const from = locations[0];
+    const to = locations[1];
+    if (!from || !to) {
+      return route.fulfill({
+        status: 400,
+        contentType: "application/json",
+        body: JSON.stringify({ error: "missing locations" }),
+      });
+    }
+
+    const startIndex = nearestHighwayIndex(from);
+    const endIndex = nearestHighwayIndex(to);
+    const coordinates = LYON_GRENOBLE_HIGHWAY_COORDS.slice(
+      Math.min(startIndex, endIndex),
+      Math.max(startIndex, endIndex) + 1,
+    );
+    let lengthKm = 0;
+    for (let index = 1; index < coordinates.length; index += 1) {
+      const previous = coordinates[index - 1];
+      const current = coordinates[index];
+      if (!previous || !current) continue;
+      lengthKm += distanceKmBetween(
+        { lat: previous[1], lon: previous[0] },
+        { lat: current[1], lon: current[0] },
+      );
+    }
+
+    return route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        trip: {
+          summary: { length: lengthKm, time: lengthKm * 40 },
+          legs: [{ shape: encodePolyline6(coordinates) }],
+        },
+      }),
+    });
+  });
+
+  await page.route("https://photon.komoot.io/**", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ features: [] }),
+    }),
+  );
+};
+
 test.describe("PeageMap E2E", () => {
   test("loads dataset, computes Paris -> Lyon tolls, and renders map markers", async ({ page }) => {
     const pageErrors: string[] = [];
@@ -375,6 +461,33 @@ test.describe("PeageMap E2E", () => {
     await expect(openBarrierCard).toHaveCount(1);
     await expect(openBarrierCard).toContainText("Gain autoroute : 0 min");
     await expect(openBarrierCard).not.toContainText("€/h");
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("refuses a nationale detour that is the motorway itself", async ({ page }) => {
+    const pageErrors: string[] = [];
+    page.on("pageerror", (error) => pageErrors.push(error.message));
+
+    await mockLyonGrenobleMotorwayDetours(page);
+    await mockMapStyleRequests(page);
+    await page.goto(LYON_GRENOBLE_URL);
+
+    const openBarrierCard = page.locator("[data-section-id]").filter({ hasText: "2,30 €" });
+    await expect(openBarrierCard).toHaveCount(1);
+
+    await openBarrierCard.getByRole("button", { name: "Éviter par nationale" }).click();
+
+    await expect(openBarrierCard).toContainText("Détour sans péage introuvable");
+    await expect(openBarrierCard).toContainText("2,30 €");
+    await expect(openBarrierCard).not.toContainText("0,00 €");
+    await expect(
+      openBarrierCard.getByRole("button", { name: "Reprendre l’autoroute" }),
+    ).toBeVisible();
+
+    const chesnesPill = page.locator('button[title*="Péage Chesnes"]');
+    await expect(chesnesPill).toHaveCount(1);
+    await expect(chesnesPill).toHaveText(/^2,30\s?€$/);
+
     expect(pageErrors).toEqual([]);
   });
 
