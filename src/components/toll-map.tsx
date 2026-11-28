@@ -80,6 +80,7 @@ export interface TollMapProps {
   onSetRunEntry: (runId: string, plazaId: string | undefined) => void;
   onSetRunExit: (runId: string, plazaId: string | undefined) => void;
   bypassStates: Readonly<Record<string, BypassDetourState>>;
+  requestedBypassIds: ReadonlySet<string>;
   splitPlazaIds: ReadonlySet<string>;
   selectedSectionId: string | null;
   hoveredSectionId: string | null;
@@ -234,6 +235,7 @@ export const TollMap = (props: TollMapProps) => {
   };
 
   const ensureRouteLayers = (map: maplibregl.Map, isDark: boolean) => {
+    if (!map.isStyleLoaded()) return;
     const palette = getRoutePalette(isDark);
 
     if (!map.getSource("toll-free-route")) {
@@ -637,7 +639,7 @@ export const TollMap = (props: TollMapProps) => {
   createEffect(() => {
     if (!mapReady()) return;
     const map = mapInstance;
-    if (!map || !map.isStyleLoaded()) return;
+    if (!map) return;
 
     ensureRouteLayers(map, darkStyle());
 
@@ -755,8 +757,10 @@ export const TollMap = (props: TollMapProps) => {
     }
 
     for (const section of props.sections) {
-      const state = section.isBypassed ? props.bypassStates[section.id] : undefined;
-      const isLoadingDetour = section.isBypassed && state?.status === "loading";
+      const isBypassRequested = section.isBypassed || props.requestedBypassIds.has(section.id);
+      const state = isBypassRequested ? props.bypassStates[section.id] : undefined;
+      const isLoadingDetour =
+        isBypassRequested && state?.status !== "ready" && state?.status !== "error";
       const detourCoords = state?.status === "ready" ? state.detour.coordinates : undefined;
       const pillCoords =
         detourCoords && detourCoords.length > 1 ? detourCoords : section.coordinates;
@@ -779,9 +783,11 @@ export const TollMap = (props: TollMapProps) => {
           : state?.status === "ready"
             ? `0 € · +${state.detour.extraMinutes}m`
             : "0 € · évité"
-        : section.basePriceEur !== null
-          ? formatEur(section.effectivePriceEur)
-          : "N/C";
+        : isLoadingDetour
+          ? "Détour…"
+          : section.basePriceEur !== null
+            ? formatEur(section.effectivePriceEur)
+            : "N/C";
       pill.title =
         section.kind === "open"
           ? `Péage ${section.fromPlaza.plaza.name} (${section.highway}) — Barrière fixe`
@@ -813,6 +819,7 @@ export const TollMap = (props: TollMapProps) => {
         const sectionId = `sec:${unit.id}`;
         const section = props.sections.find((s) => s.id === sectionId);
         const isBypassed = Boolean(section?.isBypassed);
+        const isBypassRequested = isBypassed || props.requestedBypassIds.has(sectionId);
 
         const dot = document.createElement("button");
         dot.type = "button";
@@ -845,10 +852,10 @@ export const TollMap = (props: TollMapProps) => {
 
           const btn = document.createElement("button");
           btn.type = "button";
-          btn.className = isBypassed
+          btn.className = isBypassRequested
             ? "w-full cursor-pointer rounded-lg bg-sky-500/20 px-2.5 py-1.5 text-left text-[11px] font-semibold text-sky-200 transition-colors hover:bg-sky-500/35"
             : "w-full cursor-pointer rounded-lg bg-amber-500/20 px-2.5 py-1.5 text-left text-[11px] font-semibold text-amber-200 transition-colors hover:bg-amber-500/35";
-          btn.textContent = isBypassed ? "Reprendre l’autoroute" : "Éviter par nationale";
+          btn.textContent = isBypassRequested ? "Reprendre l’autoroute" : "Éviter par nationale";
           btn.addEventListener("click", (btnEvent) => {
             btnEvent.stopPropagation();
             activePopup?.remove();

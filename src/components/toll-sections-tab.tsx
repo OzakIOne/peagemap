@@ -18,6 +18,7 @@ interface TollSectionsTabProps {
   sections: PricedTollSection[];
   runOverrides: Readonly<Record<string, RunEntryExitOverride>>;
   bypassStates: Readonly<Record<string, BypassDetourState>>;
+  requestedBypassIds: ReadonlySet<string>;
   selectedSectionId: string | null;
   hoveredSectionId: string | null;
   scrollToSelectedToken: number;
@@ -181,11 +182,15 @@ export const TollSectionsTab = (props: TollSectionsTabProps) => {
                   estimateMinutes: section.bypassExtraMinutes,
                   bypassState: bypassState(),
                 });
+              const isBypassRequested = () =>
+                section.isBypassed || props.requestedBypassIds.has(section.id);
               const isLoadingDetour = () =>
-                section.isBypassed && bypassState()?.status === "loading";
+                isBypassRequested() &&
+                bypassState()?.status !== "ready" &&
+                bypassState()?.status !== "error";
               const detourError = () => {
                 const st = bypassState();
-                return section.isBypassed && st?.status === "error" ? st.message : null;
+                return isBypassRequested() && st?.status === "error" ? st.message : null;
               };
               const gainLabel = () => {
                 const currentTiming = timing();
@@ -345,7 +350,7 @@ export const TollSectionsTab = (props: TollSectionsTabProps) => {
 
                   <div class="mt-2 flex items-center justify-between gap-2 border-t border-slate-800/70 pt-2">
                     <Show
-                      when={section.isBypassed}
+                      when={isBypassRequested()}
                       fallback={
                         <span class="text-[11px] tabular-nums text-slate-400">{gainLabel()}</span>
                       }
@@ -364,7 +369,7 @@ export const TollSectionsTab = (props: TollSectionsTabProps) => {
                           fallback={
                             <div class="flex items-center gap-1.5 text-[11px] text-rose-300">
                               <AlertTriangle class="h-3 w-3 shrink-0" />
-                              <span>Détour indisponible (~+{section.bypassExtraMinutes} min)</span>
+                              <span>Détour sans péage introuvable</span>
                               <button
                                 type="button"
                                 onClick={() => props.onRetryBypassSection(section.id)}
@@ -398,12 +403,12 @@ export const TollSectionsTab = (props: TollSectionsTabProps) => {
                       type="button"
                       onClick={() => props.onToggleBypassSection(section.id)}
                       class={`shrink-0 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-[background-color,border-color,color,transform] duration-150 active:scale-[0.97] ${
-                        section.isBypassed
+                        isBypassRequested()
                           ? "border border-amber-400/50 bg-amber-500/20 text-amber-200 hover:bg-amber-500/30"
                           : "border border-slate-700 bg-slate-800/90 text-slate-200 hover:border-amber-400/60 hover:bg-amber-950/40 hover:text-amber-200"
                       }`}
                     >
-                      {section.isBypassed ? "Reprendre l’autoroute" : "Éviter par nationale"}
+                      {isBypassRequested() ? "Reprendre l’autoroute" : "Éviter par nationale"}
                     </button>
                   </div>
                 </div>

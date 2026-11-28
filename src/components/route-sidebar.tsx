@@ -92,6 +92,7 @@ interface RouteSidebarProps {
   onUndo: () => void;
   onResetCustomizations: () => void;
   splitPlazaIds: ReadonlySet<string>;
+  requestedBypassIds: ReadonlySet<string>;
   onToggleSplitPlaza: (plazaId: string) => void;
   onToggleBypassSection: (sectionId: string) => void;
   onRetryBypassSection: (sectionId: string) => void;
@@ -677,6 +678,7 @@ export const RouteSidebar = (props: RouteSidebarProps) => {
                   sections={summary().sections}
                   runOverrides={props.runOverrides}
                   bypassStates={props.bypassStates}
+                  requestedBypassIds={props.requestedBypassIds}
                   selectedSectionId={props.selectedSectionId}
                   hoveredSectionId={props.hoveredSectionId}
                   scrollToSelectedToken={props.scrollToSelectedToken}

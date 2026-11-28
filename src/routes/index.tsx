@@ -4,11 +4,16 @@ import { createEffect, createMemo, createSignal, onCleanup, onMount } from "soli
 import { z } from "zod";
 import { RouteSidebar, type MobileSheetMode, type RouteStopItem } from "~/components/route-sidebar";
 import { TollMap } from "~/components/toll-map";
-import { buildCumulativeDistancesKm, findCoordIndexAtDistanceOffset } from "~/domain/geo";
+import {
+  buildCumulativeDistancesKm,
+  findCoordIndexAtDistanceOffset,
+  sliceRouteCoordinates,
+} from "~/domain/geo";
 import {
   computeBypassExtraMinutes,
   computeProfileOptimization,
   getSplitExtraMinutes,
+  isBypassDetourDistinct,
   matchRouteTollUnits,
   optimizeTollSplits,
   priceMatchedTollUnits,
@@ -19,6 +24,7 @@ import {
   type BypassDetourState,
   type OptimizationProfile,
   type PlaceSuggestion,
+  type PricedTollSection,
   type RunEntryExitOverride,
   type TollDataset,
   type VehicleClass,
@@ -87,6 +93,66 @@ interface CustomizationSnapshot {
 }
 
 const MAX_UNDO_HISTORY = 30;
+
+const OPEN_BYPASS_WINDOWS_KM = [3, 10, 25] as const;
+const CLOSED_BYPASS_WINDOWS_KM = [0, 5, 12] as const;
+
+interface BypassAnchors {
+  from: { lon: number; lat: number };
+  to: { lon: number; lat: number };
+  startCoordIndex: number;
+  endCoordIndex: number;
+  replacedHighwayKm: number;
+}
+
+const buildBypassAnchors = (params: {
+  section: PricedTollSection;
+  coordinates: Array<[number, number]>;
+  cumulativeDistancesKm: number[];
+  windowKm: number;
+}): BypassAnchors => {
+  const { section, coordinates, cumulativeDistancesKm, windowKm } = params;
+
+  if (windowKm === 0) {
+    return {
+      from: { lon: section.fromPlaza.plaza.lon, lat: section.fromPlaza.plaza.lat },
+      to: { lon: section.toPlaza.plaza.lon, lat: section.toPlaza.plaza.lat },
+      startCoordIndex: section.fromPlaza.routeCoordIndex,
+      endCoordIndex: section.toPlaza.routeCoordIndex,
+      replacedHighwayKm: section.distanceKm,
+    };
+  }
+
+  const startCoordIndex = findCoordIndexAtDistanceOffset({
+    cumulativeDistancesKm,
+    originIndex: section.fromPlaza.routeCoordIndex,
+    deltaKm: -windowKm,
+  });
+  const endCoordIndex = findCoordIndexAtDistanceOffset({
+    cumulativeDistancesKm,
+    originIndex: section.toPlaza.routeCoordIndex,
+    deltaKm: windowKm,
+  });
+  const startCoord = coordinates[startCoordIndex] ?? [
+    section.fromPlaza.plaza.lon,
+    section.fromPlaza.plaza.lat,
+  ];
+  const endCoord = coordinates[endCoordIndex] ?? [
+    section.toPlaza.plaza.lon,
+    section.toPlaza.plaza.lat,
+  ];
+
+  return {
+    from: { lon: startCoord[0], lat: startCoord[1] },
+    to: { lon: endCoord[0], lat: endCoord[1] },
+    startCoordIndex,
+    endCoordIndex,
+    replacedHighwayKm: Math.max(
+      0,
+      (cumulativeDistancesKm[endCoordIndex] ?? 0) - (cumulativeDistancesKm[startCoordIndex] ?? 0),
+    ),
+  };
+};
 
 let stopIdCounter = 0;
 
@@ -346,6 +412,20 @@ const HomePage = () => {
     });
   });
 
+  // A bypass only lowers the bill once its toll-free detour is measured and leaves the motorway.
+  const effectiveBypassedSectionIds = createMemo(() => {
+    const requested = bypassedSectionIds();
+    if (requested.size === 0) return requested;
+    const states = bypassStates();
+    const effective = new Set<string>();
+    for (const sectionId of requested) {
+      if (states[sectionId]?.status === "ready") {
+        effective.add(sectionId);
+      }
+    }
+    return effective;
+  });
+
   // Memo 2: Fast pricing pass (runs on splits / bypasses / overrides / télépéage)
   const summary = createMemo(() => {
     const ds = dataset();
@@ -357,7 +437,7 @@ const HomePage = () => {
       units: matchedUnits(),
       vehicleClass: vehicleClass(),
       splitPlazaIds: splitPlazaIds(),
-      bypassedSectionIds: bypassedSectionIds(),
+      bypassedSectionIds: effectiveBypassedSectionIds(),
       runOverrides: runOverrides(),
       splitExtraMinutes: splitExtraMinutes(),
     });
@@ -381,68 +461,55 @@ const HomePage = () => {
     const currentSummary = summary();
     const highway = highwayRoute();
     if (!currentSummary || !highway) return;
-    const section = currentSummary.sections.find((s) => s.id === sectionId);
+    const section = currentSummary.sections.find((candidate) => candidate.id === sectionId);
     if (!section) return;
 
     const generation = routeGeneration;
-    const cumulative = buildCumulativeDistancesKm(highway.coordinates);
+    const coordinates = highway.coordinates;
+    const cumulative = buildCumulativeDistancesKm(coordinates);
     const routeDistanceKm = cumulative[cumulative.length - 1] ?? highway.distanceMeters / 1000;
     const routeDurationMinutes = highway.durationSeconds / 60;
-    let fromPoint = { lon: section.fromPlaza.plaza.lon, lat: section.fromPlaza.plaza.lat };
-    let toPoint = { lon: section.toPlaza.plaza.lon, lat: section.toPlaza.plaza.lat };
-    let startCoordIndex = section.fromPlaza.routeCoordIndex;
-    let endCoordIndex = section.toPlaza.routeCoordIndex;
-    let replacedHighwayKm = section.distanceKm;
-
-    if (section.kind === "open") {
-      startCoordIndex = findCoordIndexAtDistanceOffset({
-        cumulativeDistancesKm: cumulative,
-        originIndex: section.fromPlaza.routeCoordIndex,
-        deltaKm: -3.0,
-      });
-      endCoordIndex = findCoordIndexAtDistanceOffset({
-        cumulativeDistancesKm: cumulative,
-        originIndex: section.toPlaza.routeCoordIndex,
-        deltaKm: 3.0,
-      });
-      const startCoord = highway.coordinates[startCoordIndex];
-      const endCoord = highway.coordinates[endCoordIndex];
-      if (startCoord && endCoord) {
-        fromPoint = { lon: startCoord[0], lat: startCoord[1] };
-        toPoint = { lon: endCoord[0], lat: endCoord[1] };
-      }
-      replacedHighwayKm = Math.max(
-        0,
-        (cumulative[endCoordIndex] ?? 0) - (cumulative[startCoordIndex] ?? 0),
-      );
-    }
+    const windowsKm = section.kind === "open" ? OPEN_BYPASS_WINDOWS_KM : CLOSED_BYPASS_WINDOWS_KM;
 
     setBypassStates((prev) => ({
       ...prev,
       [section.id]: { status: "loading" },
     }));
 
-    void computeBypassSegment({
-      data: { from: fromPoint, to: toPoint },
-    })
-      .then((detourRoute) => {
+    void (async () => {
+      for (const windowKm of windowsKm) {
         if (generation !== routeGeneration) return;
-        if (!detourRoute || detourRoute.coordinates.length < 2) {
-          setBypassStates((prev) => ({
-            ...prev,
-            [section.id]: { status: "error", message: "Itinéraire hors péage indisponible" },
-          }));
-          return;
-        }
+        const anchors = buildBypassAnchors({
+          section,
+          coordinates,
+          cumulativeDistancesKm: cumulative,
+          windowKm,
+        });
+        const detourRoute = await computeBypassSegment({
+          data: { from: anchors.from, to: anchors.to },
+        });
+        if (generation !== routeGeneration) return;
+        if (!detourRoute || detourRoute.coordinates.length < 2) continue;
+
+        const replacedHighwayCoordinates = sliceRouteCoordinates(
+          coordinates,
+          anchors.startCoordIndex,
+          anchors.endCoordIndex,
+        );
+        const isDistinct = isBypassDetourDistinct({
+          detourCoordinates: detourRoute.coordinates,
+          replacedHighwayCoordinates,
+        });
+        if (!isDistinct) continue;
 
         const extraMinutes = computeBypassExtraMinutes({
           detourDurationSeconds: detourRoute.durationSeconds,
-          replacedHighwayKm,
+          replacedHighwayKm: anchors.replacedHighwayKm,
           routeDistanceKm,
           routeDurationMinutes,
         });
         const extraDistanceKm =
-          Math.round((detourRoute.distanceMeters / 1000 - replacedHighwayKm) * 10) / 10;
+          Math.round((detourRoute.distanceMeters / 1000 - anchors.replacedHighwayKm) * 10) / 10;
 
         setBypassStates((prev) => ({
           ...prev,
@@ -455,19 +522,29 @@ const HomePage = () => {
               durationSeconds: detourRoute.durationSeconds,
               extraMinutes,
               extraDistanceKm,
-              startCoordIndex,
-              endCoordIndex,
+              startCoordIndex: anchors.startCoordIndex,
+              endCoordIndex: anchors.endCoordIndex,
             },
           },
         }));
-      })
-      .catch(() => {
-        if (generation !== routeGeneration) return;
-        setBypassStates((prev) => ({
-          ...prev,
-          [section.id]: { status: "error", message: "Erreur réseau lors du calcul" },
-        }));
-      });
+        return;
+      }
+
+      if (generation !== routeGeneration) return;
+      setBypassStates((prev) => ({
+        ...prev,
+        [section.id]: {
+          status: "error",
+          message: "Aucun itinéraire sans péage trouvé pour cette section",
+        },
+      }));
+    })().catch(() => {
+      if (generation !== routeGeneration) return;
+      setBypassStates((prev) => ({
+        ...prev,
+        [section.id]: { status: "error", message: "Erreur réseau lors du calcul" },
+      }));
+    });
   };
 
   // Prefetch detours for bypassed sections and up to 8 paid sections per route (never loops on error!)
@@ -491,16 +568,22 @@ const HomePage = () => {
       return;
     }
 
+    const requestedBypassIds = bypassedSectionIds();
     const maxPrefetchedSections = 8;
-    const bypassedSections = currentSummary.sections.filter((section) => section.isBypassed);
+    const requestedSections = currentSummary.sections.filter((section) =>
+      requestedBypassIds.has(section.id),
+    );
     const paidSections = currentSummary.sections.filter(
-      (section) => !section.isBypassed && section.basePriceEur !== null && section.basePriceEur > 0,
+      (section) =>
+        !requestedBypassIds.has(section.id) &&
+        section.basePriceEur !== null &&
+        section.basePriceEur > 0,
     );
     let prefetchedCount = currentSummary.sections.filter((section) => states[section.id]).length;
 
-    for (const section of [...bypassedSections, ...paidSections]) {
+    for (const section of [...requestedSections, ...paidSections]) {
       if (states[section.id]) continue;
-      if (!section.isBypassed && prefetchedCount >= maxPrefetchedSections) break;
+      if (!requestedBypassIds.has(section.id) && prefetchedCount >= maxPrefetchedSections) break;
       prefetchedCount += 1;
       fetchBypassForSection(section.id);
     }
@@ -629,15 +712,22 @@ const HomePage = () => {
 
     pushUndoSnapshot();
     setActiveProfile(null);
+    const isRemoving = bypassedSectionIds().has(sectionId);
     setBypassedSectionIds((prev) => {
       const next = new Set(prev);
-      if (next.has(sectionId)) {
+      if (isRemoving) {
         next.delete(sectionId);
       } else {
         next.add(sectionId);
       }
       return next;
     });
+    if (!isRemoving) {
+      setBypassStates((previous) => {
+        const { [sectionId]: _dropped, ...rest } = previous;
+        return rest;
+      });
+    }
   };
 
   const handleApplyOptimization = () => {
@@ -814,6 +904,7 @@ const HomePage = () => {
         onUndo={handleUndo}
         onResetCustomizations={handleResetCustomizations}
         splitPlazaIds={splitPlazaIds()}
+        requestedBypassIds={bypassedSectionIds()}
         onToggleSplitPlaza={handleToggleSplitPlaza}
         onToggleBypassSection={handleToggleBypassSection}
         onRetryBypassSection={fetchBypassForSection}
@@ -844,6 +935,7 @@ const HomePage = () => {
           onSetRunEntry={handleSetRunEntry}
           onSetRunExit={handleSetRunExit}
           bypassStates={bypassStates()}
+          requestedBypassIds={bypassedSectionIds()}
           splitPlazaIds={splitPlazaIds()}
           selectedSectionId={selectedSectionId()}
           hoveredSectionId={hoveredSectionId()}
