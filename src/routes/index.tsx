@@ -5,6 +5,19 @@ import { z } from "zod";
 import { RouteSidebar, type MobileSheetMode, type RouteStopItem } from "~/components/route-sidebar";
 import { TollMap } from "~/components/toll-map";
 import {
+  DEFAULT_FUEL_LITERS,
+  FUEL_KIND_META,
+  FuelKindSchema,
+  FuelSortSchema,
+  countStationsWithFuel,
+  rankFuelStations,
+  resolveFuelConsumption,
+  summarizeFuelPlan,
+  type FuelKind,
+  type FuelSort,
+  type FuelStation,
+} from "~/domain/fuel";
+import {
   buildCumulativeDistancesKm,
   findCoordIndexAtDistanceOffset,
   sliceRouteCoordinates,
@@ -29,6 +42,7 @@ import {
   type TollDataset,
   type VehicleClass,
 } from "~/domain/toll-types";
+import { fetchFuelStationsAlongRoute } from "~/lib/fuel-stations";
 import {
   computeBypassSegment,
   computeHighwayRoute,
@@ -53,6 +67,8 @@ const SearchParamsSchema = z.object({
   splits: OptionalStringParamSchema,
   bypasses: OptionalStringParamSchema,
   tf: FlagParamSchema,
+  fuel: FuelKindSchema.optional().catch(undefined),
+  fsort: FuelSortSchema.optional().catch(undefined),
 });
 
 const encodePlaceParam = (place: PlaceSuggestion): string =>
@@ -93,6 +109,7 @@ interface CustomizationSnapshot {
 }
 
 const MAX_UNDO_HISTORY = 30;
+const MAP_FUEL_STATION_LIMIT = 30;
 
 const OPEN_BYPASS_WINDOWS_KM = [3, 10, 25] as const;
 const CLOSED_BYPASS_WINDOWS_KM = [0, 5, 12] as const;
@@ -178,10 +195,13 @@ const HomePage = () => {
   const [scrollToSelectedToken, setScrollToSelectedToken] = createSignal(0);
   const [mobileSheetMode, setMobileSheetMode] = createSignal<MobileSheetMode>("half");
   const [undoStack, setUndoStack] = createSignal<CustomizationSnapshot[]>([]);
+  const [fuel, setFuel] = createSignal<FuelKind>("gazole");
+  const [fuelSort, setFuelSort] = createSignal<FuelSort>("value");
+  const [fuelLiters, setFuelLiters] = createSignal(DEFAULT_FUEL_LITERS);
+  const [selectedFuelStationId, setSelectedFuelStationId] = createSignal<string | null>(null);
+  const [fuelFocusToken, setFuelFocusToken] = createSignal(0);
 
-  const cloneRunOverrides = (
-    overrides: Readonly<Record<string, RunEntryExitOverride>>,
-  ): Record<string, RunEntryExitOverride> => {
+  const cloneRunOverrides = (overrides: Readonly<Record<string, RunEntryExitOverride>>) => {
     const copy: Record<string, RunEntryExitOverride> = {};
     for (const [key, value] of Object.entries(overrides)) {
       copy[key] = { ...value };
@@ -247,6 +267,8 @@ const HomePage = () => {
         setBypassedSectionIds(new Set(initial.bypasses.split(",").filter(Boolean)));
         setActiveProfile(null);
       }
+      if (initial.fuel) setFuel(initial.fuel);
+      if (initial.fsort) setFuelSort(initial.fsort);
     }
     setHydrated(true);
 
@@ -301,6 +323,8 @@ const HomePage = () => {
     if (bypassedSectionIds().size > 0) {
       params.set("bypasses", Array.from(bypassedSectionIds()).join(","));
     }
+    if (fuel() !== "gazole") params.set("fuel", fuel());
+    if (fuelSort() !== "value") params.set("fsort", fuelSort());
 
     const qs = params.toString();
     const nextUrl = qs ? `${window.location.pathname}?${qs}` : window.location.pathname;
@@ -399,6 +423,88 @@ const HomePage = () => {
     highwayQuery.isSuccess && origin() && destination() ? highwayQuery.data : null;
   const tollFreeRoute = () =>
     tollFreeQuery.isSuccess && origin() && destination() ? tollFreeQuery.data : null;
+
+  const fuelRouteKey = createMemo(() => {
+    const highway = highwayRoute();
+    if (!highway) return "";
+    return `${routePointsKey()}|${Math.round(highway.distanceMeters / 1000)}`;
+  });
+
+  const fuelQuery = createQuery(() => {
+    const highway = highwayRoute();
+    const key = fuelRouteKey();
+    return {
+      queryKey: ["fuel-stations", key],
+      queryFn: () => {
+        if (!highway) throw new Error("Itinéraire indisponible");
+        return fetchFuelStationsAlongRoute({ data: { coordinates: highway.coordinates } });
+      },
+      enabled: hydrated() && Boolean(key),
+      staleTime: 30 * 60_000,
+      retry: 1,
+    };
+  });
+
+  const fuelStationList = () => (fuelQuery.isSuccess ? fuelQuery.data : []);
+
+  const fuelCounts = createMemo<Record<FuelKind, number>>(() => {
+    const stations = fuelStationList();
+    return {
+      gazole: countStationsWithFuel(stations, "gazole"),
+      sp95: countStationsWithFuel(stations, "sp95"),
+      e10: countStationsWithFuel(stations, "e10"),
+      sp98: countStationsWithFuel(stations, "sp98"),
+      e85: countStationsWithFuel(stations, "e85"),
+      gplc: countStationsWithFuel(stations, "gplc"),
+    };
+  });
+
+  const rankedFuelStations = createMemo(() => {
+    const highway = highwayRoute();
+    if (!highway) return [];
+    return rankFuelStations({
+      stations: fuelStationList(),
+      coordinates: highway.coordinates,
+      fuel: fuel(),
+      sort: fuelSort(),
+      litersTarget: fuelLiters(),
+      consumptionLitresPer100Km: resolveFuelConsumption(vehicleClass()),
+    });
+  });
+
+  const fuelSummary = createMemo(() =>
+    summarizeFuelPlan({ ranked: rankedFuelStations(), litersTarget: fuelLiters() }),
+  );
+
+  const mapFuelStations = createMemo(() => rankedFuelStations().slice(0, MAP_FUEL_STATION_LIMIT));
+
+  const handleChangeFuel = (nextFuel: FuelKind) => {
+    if (nextFuel === fuel()) return;
+    setFuel(nextFuel);
+    setSelectedFuelStationId(null);
+  };
+
+  const handleSelectFuelStation = (stationId: string) => {
+    setSelectedFuelStationId(stationId);
+    setFuelFocusToken((token) => token + 1);
+  };
+
+  const handleAddFuelStationAsStop = (station: FuelStation) => {
+    stopIdCounter += 1;
+    setStops((previous) => [
+      ...previous,
+      {
+        id: `stop-${stopIdCounter}`,
+        place: {
+          id: `fuel-${station.id}`,
+          label: `${station.city} · ${FUEL_KIND_META[fuel()].shortLabel}`,
+          subtitle: station.address || station.postcode,
+          lon: station.lon,
+          lat: station.lat,
+        },
+      },
+    ]);
+  };
 
   // Memo 1: Heavy geometric matching (runs only on route / dataset / vehicleClass change)
   const matchedUnits = createMemo(() => {
@@ -914,6 +1020,23 @@ const HomePage = () => {
         onSelectSection={(id) => handleSelectSection(id, false)}
         onHoverSection={(id) => setHoveredSectionId(id)}
         onCopyShareLink={handleCopyShareLink}
+        fuel={fuel()}
+        onChangeFuel={handleChangeFuel}
+        fuelCounts={fuelCounts()}
+        fuelSort={fuelSort()}
+        onChangeFuelSort={setFuelSort}
+        fuelLiters={fuelLiters()}
+        onChangeFuelLiters={setFuelLiters}
+        fuelStations={rankedFuelStations()}
+        fuelSummary={fuelSummary()}
+        isLoadingFuel={fuelQuery.isFetching}
+        fuelError={
+          fuelQuery.isError ? (fuelQuery.error?.message ?? "Prix carburants indisponibles") : null
+        }
+        selectedFuelStationId={selectedFuelStationId()}
+        onSelectFuelStation={handleSelectFuelStation}
+        onAddFuelStationAsStop={handleAddFuelStationAsStop}
+        onRetryFuel={() => void fuelQuery.refetch()}
         mobileSheetMode={mobileSheetMode()}
         onChangeMobileSheetMode={(mode) => setMobileSheetMode(mode)}
       />
@@ -947,6 +1070,12 @@ const HomePage = () => {
           mobileSheetMode={mobileSheetMode()}
           onClearSelection={() => setSelectedSectionId(null)}
           onMapPickPoint={handleMapPickPoint}
+          fuelStations={mapFuelStations()}
+          fuelKind={fuel()}
+          selectedFuelStationId={selectedFuelStationId()}
+          fuelFocusToken={fuelFocusToken()}
+          onSelectFuelStation={handleSelectFuelStation}
+          onAddFuelStationAsStop={handleAddFuelStationAsStop}
           canUndo={undoStack().length > 0}
           onUndo={handleUndo}
         />

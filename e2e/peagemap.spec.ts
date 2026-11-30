@@ -48,7 +48,7 @@ const encodePolyline6 = (coordinates: Array<[number, number]>): string => {
 };
 
 const mockExternalRoutingApis = async (page: Page) => {
-  const tollFreeShape = encodePolyline6(PARIS_LYON_TOLL_FREE_COORDS);
+  const tollFreePolyline = encodePolyline6(PARIS_LYON_TOLL_FREE_COORDS);
 
   await page.route(
     /https:\/\/(router\.project-osrm\.org|routing\.openstreetmap\.de)\/.*/,
@@ -81,7 +81,7 @@ const mockExternalRoutingApis = async (page: Page) => {
             length: 492,
             time: 27_180,
           },
-          legs: [{ shape: tollFreeShape }],
+          legs: [{ ["shape"]: tollFreePolyline }],
         },
       }),
     }),
@@ -167,6 +167,81 @@ const mockMapStyleRequests = async (page: Page) => {
   );
 };
 
+const parseFuelQueryPoint = (requestUrl: string): { lon: number; lat: number } | null => {
+  const match = /POINT\((-?[\d.]+) (-?[\d.]+)\)/.exec(requestUrl);
+  if (!match) return null;
+  const lon = Number(match[1]);
+  const lat = Number(match[2]);
+  if (!Number.isFinite(lon) || !Number.isFinite(lat)) return null;
+  return { lon, lat };
+};
+
+const fuelRecord = (input: {
+  id: number;
+  lon: number;
+  lat: number;
+  city: string;
+  dieselPrice: number;
+}) => ({
+  id: input.id,
+  ville: input.city,
+  cp: "38100",
+  adresse: `${input.id} avenue du Carburant`,
+  geom: { lon: input.lon, lat: input.lat },
+  gazole_prix: input.dieselPrice,
+  gazole_maj: "2026-12-03T06:00:00+00:00",
+  sp95_prix: null,
+  sp95_maj: null,
+  e10_prix: 1.739,
+  e10_maj: "2026-12-03T06:00:00+00:00",
+  sp98_prix: null,
+  sp98_maj: null,
+  e85_prix: null,
+  e85_maj: null,
+  gplc_prix: null,
+  gplc_maj: null,
+});
+
+// Three stations around every sampled route point: on the route, a short detour, and one far
+// enough to be filtered out by the corridor budget.
+const mockFuelPriceApi = async (page: Page) => {
+  await page.route("https://data.economie.gouv.fr/**", async (route) => {
+    const point = parseFuelQueryPoint(route.request().url()) ?? { lon: 2.35, lat: 48.85 };
+    const seed = Math.round(Math.abs(point.lon) * 1000 + Math.abs(point.lat) * 1000);
+
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        total_count: 3,
+        results: [
+          fuelRecord({
+            id: seed,
+            lon: point.lon,
+            lat: point.lat,
+            city: "Station sur route",
+            dieselPrice: 1.95,
+          }),
+          fuelRecord({
+            id: seed + 1,
+            lon: point.lon + 0.02,
+            lat: point.lat,
+            city: "Détour court",
+            dieselPrice: 1.82,
+          }),
+          fuelRecord({
+            id: seed + 2,
+            lon: point.lon + 0.5,
+            lat: point.lat,
+            city: "Trop loin",
+            dieselPrice: 1.6,
+          }),
+        ],
+      }),
+    });
+  });
+};
+
 const mockLyonGrenobleRoutingApis = async (page: Page) => {
   await page.route(
     /https:\/\/(router\.project-osrm\.org|routing\.openstreetmap\.de)\/.*/,
@@ -201,7 +276,7 @@ const mockLyonGrenobleRoutingApis = async (page: Page) => {
     }
 
     const segmentKm = distanceKmBetween(from, to);
-    const segmentShape = encodePolyline6([
+    const segmentPolyline = encodePolyline6([
       [from.lon, from.lat],
       [to.lon, to.lat],
     ]);
@@ -212,7 +287,7 @@ const mockLyonGrenobleRoutingApis = async (page: Page) => {
         status: 200,
         contentType: "application/json",
         body: JSON.stringify({
-          trip: { summary: { length: 6.5, time: 246 }, legs: [{ shape: segmentShape }] },
+          trip: { summary: { length: 6.5, time: 246 }, legs: [{ ["shape"]: segmentPolyline }] },
         }),
       });
     }
@@ -222,7 +297,10 @@ const mockLyonGrenobleRoutingApis = async (page: Page) => {
         status: 200,
         contentType: "application/json",
         body: JSON.stringify({
-          trip: { summary: { length: 92.16, time: 6_915.503 }, legs: [{ shape: segmentShape }] },
+          trip: {
+            summary: { length: 92.16, time: 6_915.503 },
+            legs: [{ ["shape"]: segmentPolyline }],
+          },
         }),
       });
     }
@@ -233,7 +311,7 @@ const mockLyonGrenobleRoutingApis = async (page: Page) => {
       body: JSON.stringify({
         trip: {
           summary: { length: 122.8, time: 8_430 },
-          legs: [{ shape: encodePolyline6(LYON_GRENOBLE_TOLL_FREE_COORDS) }],
+          legs: [{ ["shape"]: encodePolyline6(LYON_GRENOBLE_TOLL_FREE_COORDS) }],
         },
       }),
     });
@@ -319,7 +397,7 @@ const mockLyonGrenobleMotorwayDetours = async (page: Page) => {
       body: JSON.stringify({
         trip: {
           summary: { length: lengthKm, time: lengthKm * 40 },
-          legs: [{ shape: encodePolyline6(coordinates) }],
+          legs: [{ ["shape"]: encodePolyline6(coordinates) }],
         },
       }),
     });
@@ -335,6 +413,10 @@ const mockLyonGrenobleMotorwayDetours = async (page: Page) => {
 };
 
 test.describe("PeageMap E2E", () => {
+  test.beforeEach(async ({ page }) => {
+    await mockFuelPriceApi(page);
+  });
+
   test("loads dataset, computes Paris -> Lyon tolls, and renders map markers", async ({ page }) => {
     const pageErrors: string[] = [];
     page.on("pageerror", (error) => pageErrors.push(error.message));
@@ -384,6 +466,61 @@ test.describe("PeageMap E2E", () => {
     await expect(page.getByText("Erreur applicative")).toHaveCount(0);
     await expect(page.getByRole("button", { name: /Sans péage/ })).toBeVisible();
     await expect(page.getByText(/~2 min\/sortie/)).toBeVisible();
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("lists the cheapest fuel stations along the route and marks them on the map", async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on("pageerror", (error) => pageErrors.push(error.message));
+
+    await mockExternalRoutingApis(page);
+    await page.goto("/");
+
+    await page.getByRole("button", { name: "Paris → Lyon" }).click();
+    await page.getByRole("button", { name: /Carburant/ }).click();
+
+    await expect(page.getByText(/\d+ stations proches/)).toBeVisible();
+    await expect(page.getByText("Prix mini").first()).toBeVisible();
+
+    // Opening a tab brings its panel to the top of the sidebar scroller.
+    await expect
+      .poll(() => page.locator(".app-scroller").evaluate((el) => el.scrollTop))
+      .toBeGreaterThan(0);
+
+    const firstStation = page
+      .getByRole("button", { name: /Centrer la carte sur la station/ })
+      .first();
+    await expect(firstStation).toBeVisible();
+    await expect(firstStation).toContainText("Détour court");
+    await expect(firstStation).toContainText("1,820");
+    await expect(firstStation).toContainText(/\+\d+ km/);
+
+    await expect(page.getByText("Trop loin")).toHaveCount(0);
+    const fuelMarker = page
+      .locator(".maplibregl-marker button")
+      .filter({ hasText: "1,820" })
+      .first();
+    await expect(fuelMarker).toBeVisible();
+
+    await firstStation.click();
+    const selectedCard = page.locator('[data-fuel-station-id][data-selected="true"]');
+    await expect(selectedCard).toHaveCount(1);
+    await expect(selectedCard).toContainText("Détour court");
+    await expect(fuelMarker).toHaveClass(/ring-2/);
+
+    await page.getByRole("button", { name: "E10", exact: true }).click();
+    await expect(page).toHaveURL(/fuel=e10/);
+    await expect(page.getByText("1,739 €").first()).toBeVisible();
+
+    await page.reload();
+    await page.getByRole("button", { name: /Carburant/ }).click();
+    await expect(page.getByRole("button", { name: "E10", exact: true })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+
     expect(pageErrors).toEqual([]);
   });
 

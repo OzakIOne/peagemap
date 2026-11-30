@@ -8,6 +8,12 @@ import {
   isFreeFlowPlaza,
   resolveRunEntryExitIndices,
 } from "~/domain/toll-calculator";
+import {
+  FUEL_KIND_META,
+  type FuelKind,
+  type FuelStation,
+  type RankedFuelStation,
+} from "~/domain/fuel";
 import type {
   BypassDetourState,
   MatchedTollUnit,
@@ -18,7 +24,7 @@ import type {
   TollDataset,
   VehicleClass,
 } from "~/domain/toll-types";
-import { formatEur } from "~/lib/format";
+import { formatEur, formatPricePerLitre } from "~/lib/format";
 
 interface LineFeature {
   type: "Feature";
@@ -57,11 +63,21 @@ const getMobileSheetInsetPx = (mode: MobileSheetMode | undefined): number => {
   return Math.round(window.innerHeight * (resolved === "full" ? 0.85 : 0.58));
 };
 
+const isText = (value: string | number | undefined): value is string => typeof value === "string";
+
 const readFeatureId = (feature: maplibregl.MapGeoJSONFeature | undefined): string | null => {
   if (!feature) return null;
-  if (typeof feature.id === "string") return feature.id;
+  if (isText(feature.id)) return feature.id;
   const propertyId = feature.properties?.id;
-  return typeof propertyId === "string" ? propertyId : null;
+  return isText(propertyId) ? propertyId : null;
+};
+
+const geoJsonSource = (map: maplibregl.Map, id: string): maplibregl.GeoJSONSource | undefined => {
+  const source = map.getSource(id);
+  if (!source) return undefined;
+  // SAFETY: ensureRouteLayers registers every one of these ids as a GeoJSON source.
+  const asGeoJson = source as maplibregl.GeoJSONSource;
+  return asGeoJson;
 };
 
 export interface TollMapProps {
@@ -89,6 +105,12 @@ export interface TollMapProps {
   onToggleBypassSection: (sectionId: string) => void;
   onSelectSection: (sectionId: string, fromMap?: boolean) => void;
   onHoverSection: (sectionId: string | null) => void;
+  fuelStations: RankedFuelStation[];
+  fuelKind: FuelKind;
+  selectedFuelStationId: string | null;
+  fuelFocusToken: number;
+  onSelectFuelStation: (stationId: string) => void;
+  onAddFuelStationAsStop: (station: FuelStation) => void;
   mobileSheetMode?: MobileSheetMode;
   onClearSelection?: () => void;
   onMapPickPoint?: (
@@ -152,6 +174,7 @@ export const TollMap = (props: TollMapProps) => {
   let mapInstance: maplibregl.Map | null = null;
   let maplibreModule: typeof maplibregl | null = null;
   let activeMarkers: maplibregl.Marker[] = [];
+  let fuelMarkerElements = new Map<string, HTMLButtonElement>();
   let sectionPillElements = new Map<string, HTMLButtonElement>();
   let zoomLabelElements: Array<{ el: HTMLElement; compactText: string; fullText: string }> = [];
   let activePopup: maplibregl.Popup | null = null;
@@ -162,6 +185,7 @@ export const TollMap = (props: TollMapProps) => {
   let lastTollFreeFitKey = "";
   let lastBypassDetourFitKey = "";
   let lastHandledFocusToken = 0;
+  let lastFuelFocusToken = 0;
   let styleVersion = 0;
   let disposed = false;
 
@@ -179,6 +203,7 @@ export const TollMap = (props: TollMapProps) => {
     }
     activeMarkers = [];
     sectionPillElements = new Map();
+    fuelMarkerElements = new Map();
     zoomLabelElements = [];
   };
 
@@ -488,11 +513,24 @@ export const TollMap = (props: TollMapProps) => {
     highlightedIds = nextHighlightedIds;
   };
 
+  const syncFuelHighlights = () => {
+    // Read the selection before the loop so the effect tracks it even when no marker exists yet.
+    const selectedId = props.selectedFuelStationId;
+    for (const [stationId, element] of fuelMarkerElements.entries()) {
+      const baseClass = element.dataset.baseClass ?? "";
+      element.className =
+        stationId === selectedId
+          ? `${baseClass} ring-2 ring-white scale-110`
+          : `${baseClass} hover:scale-105`;
+    }
+  };
+
   const syncHighlights = () => {
     const selectedId = props.selectedSectionId;
     const hoveredId = props.hoveredSectionId;
     syncPillHighlights({ selectedId, hoveredId });
     updateFeatureHighlights({ selectedId, hoveredId });
+    syncFuelHighlights();
   };
 
   const mountPopup = (
@@ -643,7 +681,7 @@ export const TollMap = (props: TollMapProps) => {
 
     ensureRouteLayers(map, darkStyle());
 
-    const tollFreeSource = map.getSource("toll-free-route") as maplibregl.GeoJSONSource | undefined;
+    const tollFreeSource = geoJsonSource(map, "toll-free-route");
     if (tollFreeSource) {
       if (props.showTollFree && props.tollFreeRoute && props.tollFreeRoute.coordinates.length > 1) {
         void tollFreeSource.setData({
@@ -655,7 +693,7 @@ export const TollMap = (props: TollMapProps) => {
       }
     }
 
-    const baseSource = map.getSource("base-highway-route") as maplibregl.GeoJSONSource | undefined;
+    const baseSource = geoJsonSource(map, "base-highway-route");
     if (baseSource) {
       if (props.highwayRoute && props.highwayRoute.coordinates.length > 1) {
         void baseSource.setData({
@@ -667,7 +705,7 @@ export const TollMap = (props: TollMapProps) => {
       }
     }
 
-    const sectionSource = map.getSource("toll-sections") as maplibregl.GeoJSONSource | undefined;
+    const sectionSource = geoJsonSource(map, "toll-sections");
     if (sectionSource) {
       const features = props.sections
         .filter((section) => section.coordinates.length > 1)
@@ -684,7 +722,7 @@ export const TollMap = (props: TollMapProps) => {
       });
     }
 
-    const detourSource = map.getSource("bypass-detours") as maplibregl.GeoJSONSource | undefined;
+    const detourSource = geoJsonSource(map, "bypass-detours");
     if (detourSource) {
       const detourFeatures = props.sections
         .filter((section) => section.isBypassed)
@@ -752,6 +790,60 @@ export const TollMap = (props: TollMapProps) => {
       activeMarkers.push(
         new ml.Marker({ element: wrapMarkerNode(pin, 30) })
           .setLngLat([props.destination.lon, props.destination.lat])
+          .addTo(map),
+      );
+    }
+
+    const fuelLabel = FUEL_KIND_META[props.fuelKind].label;
+    for (const [index, candidate] of props.fuelStations.entries()) {
+      const pill = document.createElement("button");
+      pill.type = "button";
+      pill.dataset.baseClass = `cursor-pointer rounded-full border px-1.5 py-0.5 text-[10px] font-bold tabular-nums shadow-lg backdrop-blur-md transition-transform duration-150 ease-out active:scale-95 ${
+        index === 0
+          ? "border-emerald-300/90 bg-emerald-950/95 text-emerald-100"
+          : "border-amber-400/70 bg-slate-950/92 text-amber-100"
+      }`;
+      pill.className = pill.dataset.baseClass;
+      pill.textContent = formatPricePerLitre(candidate.priceEurPerLitre);
+      pill.title = `${candidate.station.city} · ${candidate.station.address || candidate.station.postcode} — ${fuelLabel} · détour +${Math.round(candidate.detourKm)} km (${Math.round(candidate.detourMinutes)} min)`;
+      pill.addEventListener("click", (event) => {
+        event.stopPropagation();
+        props.onSelectFuelStation(candidate.station.id);
+
+        const popupEl = document.createElement("div");
+        popupEl.className = "min-w-[205px] space-y-2 text-xs";
+
+        const titleEl = document.createElement("div");
+        titleEl.className = "font-semibold text-slate-100";
+        titleEl.textContent = candidate.station.city;
+        const subEl = document.createElement("div");
+        subEl.className = "text-[10px] text-slate-400";
+        subEl.textContent = `${candidate.station.address || candidate.station.postcode} · ${fuelLabel}`;
+        const priceEl = document.createElement("div");
+        priceEl.className = "text-sm font-bold text-amber-200";
+        priceEl.textContent = `${formatPricePerLitre(candidate.priceEurPerLitre)} / L`;
+        popupEl.append(titleEl, subEl, priceEl);
+
+        const addButton = document.createElement("button");
+        addButton.type = "button";
+        addButton.className =
+          "w-full cursor-pointer rounded-lg bg-sky-500/20 px-2.5 py-1.5 text-left text-[11px] font-semibold text-sky-200 transition-colors hover:bg-sky-500/35";
+        addButton.textContent = "Ajouter comme étape";
+        addButton.addEventListener("click", (buttonEvent) => {
+          buttonEvent.stopPropagation();
+          activePopup?.remove();
+          activePopup = null;
+          props.onAddFuelStationAsStop(candidate.station);
+        });
+        popupEl.append(addButton);
+
+        mountPopup(map, ml, [candidate.station.lon, candidate.station.lat], popupEl, 12);
+      });
+
+      fuelMarkerElements.set(candidate.station.id, pill);
+      activeMarkers.push(
+        new ml.Marker({ element: wrapMarkerNode(pill, 16), anchor: "center" })
+          .setLngLat([candidate.station.lon, candidate.station.lat])
           .addTo(map),
       );
     }
@@ -1046,12 +1138,7 @@ export const TollMap = (props: TollMapProps) => {
       }
     }
 
-    untrack(() =>
-      syncPillHighlights({
-        selectedId: props.selectedSectionId,
-        hoveredId: props.hoveredSectionId,
-      }),
-    );
+    untrack(() => syncHighlights());
   });
 
   // Effect 3: Lightweight pill + feature-state highlight sync without rebuilding markers
@@ -1141,6 +1228,27 @@ export const TollMap = (props: TollMapProps) => {
         },
         maxZoom: 12.5,
         duration: 450,
+      });
+    });
+  });
+
+  createEffect(() => {
+    if (!mapReady()) return;
+    const token = props.fuelFocusToken;
+    if (token === 0 || token === lastFuelFocusToken) return;
+
+    const map = mapInstance;
+    if (!map) return;
+    lastFuelFocusToken = token;
+
+    untrack(() => {
+      const stationId = props.selectedFuelStationId;
+      const candidate = props.fuelStations.find((item) => item.station.id === stationId);
+      if (!candidate) return;
+      map.flyTo({
+        center: [candidate.station.lon, candidate.station.lat],
+        zoom: Math.max(map.getZoom(), 11.5),
+        duration: 550,
       });
     });
   });
@@ -1265,6 +1373,14 @@ export const TollMap = (props: TollMapProps) => {
               <div class="mt-1 flex items-center gap-2">
                 <span class="h-0.5 w-4 border-t-2 border-dashed border-violet-400" />
                 <span>Sans péage</span>
+              </div>
+            </Show>
+            <Show when={props.fuelStations.length > 0}>
+              <div class="mt-1 flex items-center gap-2">
+                <span class="rounded-full border border-emerald-300/80 px-1.5 text-[9px] font-bold text-emerald-200">
+                  €
+                </span>
+                <span>Station carburant</span>
               </div>
             </Show>
             <div class="mt-1.5 border-t border-slate-800 pt-1 text-[10px] text-slate-400">

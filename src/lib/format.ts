@@ -18,6 +18,21 @@ export const formatDuration = (totalMinutes: number): string => {
 
 export const formatKm = (km: number): string => `${Math.round(km)} km`;
 
+export const formatPricePerLitre = (priceEur: number): string =>
+  new Intl.NumberFormat("fr-FR", {
+    style: "currency",
+    currency: "EUR",
+    minimumFractionDigits: 3,
+    maximumFractionDigits: 3,
+  }).format(priceEur);
+
+export const formatUpdatedAt = (isoDate: string | undefined): string | null => {
+  if (!isoDate) return null;
+  const date = new Date(isoDate);
+  if (Number.isNaN(date.getTime())) return null;
+  return new Intl.DateTimeFormat("fr-FR", { day: "2-digit", month: "2-digit" }).format(date);
+};
+
 export interface PresetTrip {
   id: string;
   label: string;

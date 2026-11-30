@@ -1,49 +1,20 @@
 import { z } from "zod";
 import type { PlaceSuggestion, RouteGeometry } from "~/domain/toll-types";
+import { BoundedTtlCache } from "~/lib/ttl-cache";
 
 const PHOTON_TIMEOUT_MS = 5_000;
 const ROUTING_TIMEOUT_MS = 8_000;
 const CACHE_TTL_MS = 30 * 60 * 1000;
 const CACHE_MAX_ENTRIES = 250;
 
-interface CacheEntry<T> {
-  value: T;
-  expiresAt: number;
-}
-
-class BoundedTtlCache<T> {
-  private readonly store = new Map<string, CacheEntry<T>>();
-
-  get(key: string): T | undefined {
-    const entry = this.store.get(key);
-    if (!entry) return undefined;
-    if (Date.now() > entry.expiresAt) {
-      this.store.delete(key);
-      return undefined;
-    }
-    this.store.delete(key);
-    this.store.set(key, entry);
-    return entry.value;
-  }
-
-  set(key: string, value: T): void {
-    if (this.store.has(key)) {
-      this.store.delete(key);
-    } else if (this.store.size >= CACHE_MAX_ENTRIES) {
-      const oldestKey = this.store.keys().next().value;
-      if (oldestKey !== undefined) {
-        this.store.delete(oldestKey);
-      }
-    }
-    this.store.set(key, {
-      value,
-      expiresAt: Date.now() + CACHE_TTL_MS,
-    });
-  }
-}
-
-const routeCache = new BoundedTtlCache<RouteGeometry | null>();
-const geocodeCache = new BoundedTtlCache<PlaceSuggestion[]>();
+const routeCache = new BoundedTtlCache<RouteGeometry | null>({
+  ttlMs: CACHE_TTL_MS,
+  maxEntries: CACHE_MAX_ENTRIES,
+});
+const geocodeCache = new BoundedTtlCache<PlaceSuggestion[]>({
+  ttlMs: CACHE_TTL_MS,
+  maxEntries: CACHE_MAX_ENTRIES,
+});
 
 const pointsCacheKey = (prefix: string, points: Array<{ lon: number; lat: number }>): string =>
   `${prefix}:${points.map((p) => `${p.lon.toFixed(4)},${p.lat.toFixed(4)}`).join(";")}`;
@@ -264,7 +235,7 @@ const ValhallaResponseSchema = z.object({
     }),
     legs: z.array(
       z.object({
-        shape: z.string(),
+        ["shape"]: z.string(),
       }),
     ),
   }),

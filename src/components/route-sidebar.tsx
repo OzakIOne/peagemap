@@ -4,7 +4,8 @@ import {
   Car,
   ChevronDown,
   ChevronUp,
-  Loader2,
+  Fuel,
+  LoaderCircle,
   Map as MapIcon,
   Plus,
   RotateCcw,
@@ -17,6 +18,13 @@ import {
   Zap,
 } from "lucide-solid";
 import { For, Show, createEffect, createSignal } from "solid-js";
+import type {
+  FuelKind,
+  FuelPlanSummary,
+  FuelSort,
+  FuelStation,
+  RankedFuelStation,
+} from "~/domain/fuel";
 import { computeEffectiveRouteMetrics } from "~/domain/toll-calculator";
 import {
   VEHICLE_CLASS_META,
@@ -34,6 +42,7 @@ import {
 } from "~/domain/toll-types";
 import { PRESET_TRIPS, formatDuration, formatEur, formatKm } from "~/lib/format";
 import type { RouteExportInput } from "~/lib/route-export";
+import { FuelTab } from "./fuel-tab";
 import { PlaceInput } from "./place-input";
 import { RouteExportBar } from "./route-export-bar";
 import { SmartSplitsTab } from "./smart-splits-tab";
@@ -102,6 +111,21 @@ interface RouteSidebarProps {
   onSelectSection: (sectionId: string) => void;
   onHoverSection: (sectionId: string | null) => void;
   onCopyShareLink: () => Promise<boolean>;
+  fuel: FuelKind;
+  onChangeFuel: (fuel: FuelKind) => void;
+  fuelCounts: Record<FuelKind, number>;
+  fuelSort: FuelSort;
+  onChangeFuelSort: (sort: FuelSort) => void;
+  fuelLiters: number;
+  onChangeFuelLiters: (liters: number) => void;
+  fuelStations: RankedFuelStation[];
+  fuelSummary: FuelPlanSummary | null;
+  isLoadingFuel: boolean;
+  fuelError: string | null;
+  selectedFuelStationId: string | null;
+  onSelectFuelStation: (stationId: string) => void;
+  onAddFuelStationAsStop: (station: FuelStation) => void;
+  onRetryFuel: () => void;
   mobileSheetMode: MobileSheetMode;
   onChangeMobileSheetMode: (mode: MobileSheetMode) => void;
 }
@@ -114,12 +138,28 @@ const PROFILE_OPTIONS: Array<{ id: OptimizationProfile; label: string }> = [
 ];
 
 export const RouteSidebar = (props: RouteSidebarProps) => {
-  const [activeTab, setActiveTab] = createSignal<"sections" | "splits">("sections");
+  const [activeTab, setActiveTab] = createSignal<"sections" | "splits" | "fuel">("sections");
+  let scroller: HTMLDivElement | undefined;
+  let tabStrip: HTMLDivElement | undefined;
+  let hasMountedTabs = false;
 
   createEffect(() => {
     if (props.scrollToSelectedToken > 0) {
       setActiveTab("sections");
     }
+  });
+
+  // The route summary above the tabs fills the sidebar, so a freshly opened tab starts
+  // below the fold. Bring the tab strip to the top of the scroller on every switch.
+  createEffect(() => {
+    activeTab();
+    if (!hasMountedTabs) {
+      hasMountedTabs = true;
+      return;
+    }
+    if (!scroller || !tabStrip) return;
+    const offset = tabStrip.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+    scroller.scrollTo({ top: Math.max(0, scroller.scrollTop + offset - 8), behavior: "smooth" });
   });
 
   const highwayKm = () => (props.highwayRoute ? props.highwayRoute.distanceMeters / 1000 : 0);
@@ -157,7 +197,7 @@ export const RouteSidebar = (props: RouteSidebarProps) => {
     return summary.bypassCount > 0 || Object.keys(props.runOverrides).length > 0;
   };
 
-  const readyBypassDetours = (): Record<string, BypassDetour> => {
+  const readyBypassDetours = () => {
     const out: Record<string, BypassDetour> = {};
     for (const [id, state] of Object.entries(props.bypassStates)) {
       if (state.status === "ready") {
@@ -237,7 +277,7 @@ export const RouteSidebar = (props: RouteSidebarProps) => {
 
         <div class="flex items-center gap-1.5">
           <Show when={props.isFetchingRoute && props.summary}>
-            <Loader2 class="h-3.5 w-3.5 animate-spin text-sky-400" />
+            <LoaderCircle class="h-3.5 w-3.5 animate-spin text-sky-400" />
           </Show>
 
           <Show when={props.canUndo}>
@@ -292,6 +332,7 @@ export const RouteSidebar = (props: RouteSidebarProps) => {
         {(summary) => (
           <button
             type="button"
+            aria-label="Ouvrir le résumé du trajet"
             onClick={() => props.onChangeMobileSheetMode("half")}
             class="flex items-center justify-between px-4 py-2 text-left lg:hidden"
           >
@@ -320,6 +361,9 @@ export const RouteSidebar = (props: RouteSidebarProps) => {
 
       {/* Scrollable main content */}
       <div
+        ref={(el) => {
+          scroller = el;
+        }}
         class={`app-scroller flex-1 space-y-4 overflow-y-auto px-4 py-3.5 ${
           props.mobileSheetMode === "peek" ? "hidden lg:block" : "block"
         }`}
@@ -505,7 +549,7 @@ export const RouteSidebar = (props: RouteSidebarProps) => {
         {/* Loading / Error */}
         <Show when={props.isLoadingRoute}>
           <div class="flex items-center justify-center gap-2.5 rounded-2xl border border-slate-800 bg-slate-900/60 p-6 text-xs text-slate-300">
-            <Loader2 class="h-4 w-4 animate-spin text-sky-400" />
+            <LoaderCircle class="h-4 w-4 animate-spin text-sky-400" />
             Calcul de l’itinéraire et détection des péages…
           </div>
         </Show>
@@ -591,7 +635,7 @@ export const RouteSidebar = (props: RouteSidebarProps) => {
                         when={!props.isLoadingTollFree}
                         fallback={
                           <span class="inline-flex items-center gap-1">
-                            <Loader2 class="h-2.5 w-2.5 animate-spin" />
+                            <LoaderCircle class="h-2.5 w-2.5 animate-spin" />
                             Calcul…
                           </span>
                         }
@@ -638,12 +682,17 @@ export const RouteSidebar = (props: RouteSidebarProps) => {
                 </div>
               </section>
 
-              {/* 2 clean tabs: Sections & Détours | Sorties malines */}
-              <div class="grid grid-cols-2 gap-1 rounded-xl border border-slate-800 bg-slate-900/80 p-1">
+              {/* 3 clean tabs: Sections & Détours | Sorties malines | Carburant */}
+              <div
+                ref={(el) => {
+                  tabStrip = el;
+                }}
+                class="grid grid-cols-3 gap-1 rounded-xl border border-slate-800 bg-slate-900/80 p-1"
+              >
                 <button
                   type="button"
                   onClick={() => setActiveTab("sections")}
-                  class={`flex items-center justify-center gap-1.5 rounded-lg px-2.5 py-2 text-xs font-semibold transition-colors ${
+                  class={`flex items-center justify-center gap-1 rounded-lg px-1.5 py-2 text-[11px] font-semibold whitespace-nowrap transition-colors ${
                     activeTab() === "sections"
                       ? "bg-slate-800 text-white shadow-sm"
                       : "text-slate-400 hover:text-slate-200"
@@ -656,7 +705,7 @@ export const RouteSidebar = (props: RouteSidebarProps) => {
                 <button
                   type="button"
                   onClick={() => setActiveTab("splits")}
-                  class={`flex items-center justify-center gap-1.5 rounded-lg px-2.5 py-2 text-xs font-semibold transition-colors ${
+                  class={`flex items-center justify-center gap-1 rounded-lg px-1.5 py-2 text-[11px] font-semibold whitespace-nowrap transition-colors ${
                     activeTab() === "splits"
                       ? "bg-slate-800 text-white shadow-sm"
                       : "text-slate-400 hover:text-slate-200"
@@ -667,6 +716,24 @@ export const RouteSidebar = (props: RouteSidebarProps) => {
                   <Show when={summary().splitCount > 0}>
                     <span class="rounded-full bg-emerald-500/25 px-1.5 py-0.25 text-[10px] font-bold tabular-nums text-emerald-300">
                       {summary().splitCount}
+                    </span>
+                  </Show>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("fuel")}
+                  class={`flex items-center justify-center gap-1 rounded-lg px-1.5 py-2 text-[11px] font-semibold whitespace-nowrap transition-colors ${
+                    activeTab() === "fuel"
+                      ? "bg-slate-800 text-white shadow-sm"
+                      : "text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  <Fuel class="h-3.5 w-3.5 text-amber-400" />
+                  <span>Carburant</span>
+                  <Show when={props.fuelStations.length > 0}>
+                    <span class="rounded-full bg-amber-500/25 px-1.5 py-0.25 text-[10px] font-bold tabular-nums text-amber-300">
+                      {props.fuelStations.length}
                     </span>
                   </Show>
                 </button>
@@ -689,6 +756,26 @@ export const RouteSidebar = (props: RouteSidebarProps) => {
                   onRetryBypassSection={props.onRetryBypassSection}
                   onSelectSection={props.onSelectSection}
                   onHoverSection={props.onHoverSection}
+                />
+              </Show>
+
+              <Show when={activeTab() === "fuel"}>
+                <FuelTab
+                  fuel={props.fuel}
+                  onChangeFuel={props.onChangeFuel}
+                  fuelCounts={props.fuelCounts}
+                  sort={props.fuelSort}
+                  onChangeSort={props.onChangeFuelSort}
+                  litersTarget={props.fuelLiters}
+                  onChangeLitersTarget={props.onChangeFuelLiters}
+                  ranked={props.fuelStations}
+                  summary={props.fuelSummary}
+                  isLoading={props.isLoadingFuel}
+                  errorMessage={props.fuelError}
+                  selectedStationId={props.selectedFuelStationId}
+                  onSelectStation={props.onSelectFuelStation}
+                  onAddStationAsStop={props.onAddFuelStationAsStop}
+                  onRetry={props.onRetryFuel}
                 />
               </Show>
 
