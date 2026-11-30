@@ -53,6 +53,12 @@ export const SmartSplitsTab = (props: SmartSplitsTabProps) => {
   const stepMinutes = () => props.splitExtraMinutes;
   const maxSliderMinutes = () => props.splitExtraMinutes * 8;
 
+  const profitableOptimization = () => {
+    const optimization = props.optimization;
+    if (!optimization || optimization.savingsEur <= 0) return null;
+    return optimization;
+  };
+
   return (
     <div class="space-y-3 pb-4">
       <section class="rounded-2xl border border-emerald-500/30 bg-gradient-to-b from-emerald-950/45 to-slate-900/80 p-3.5">
@@ -65,10 +71,12 @@ export const SmartSplitsTab = (props: SmartSplitsTabProps) => {
               text={`Cherche les meilleures sorties/ré-entrées sur l’autoroute pour payer moins de péage. Estimation : +${props.splitExtraMinutes} min par sortie${props.hasTelepeage ? " (avec badge télépéage)" : " (barrière + demi-tour)"}.`}
             />
           </div>
-          <Show when={props.optimization && props.optimization.savingsEur > 0}>
-            <span class="shrink-0 rounded-full bg-emerald-500/20 px-2 py-0.5 text-xs font-bold tabular-nums text-emerald-300">
-              -{formatEur(props.optimization!.savingsEur)}
-            </span>
+          <Show when={profitableOptimization()}>
+            {(optimization) => (
+              <span class="shrink-0 rounded-full bg-emerald-500/20 px-2 py-0.5 text-xs font-bold tabular-nums text-emerald-300">
+                -{formatEur(optimization().savingsEur)}
+              </span>
+            )}
           </Show>
         </div>
 
@@ -95,34 +103,38 @@ export const SmartSplitsTab = (props: SmartSplitsTabProps) => {
 
         <div class="mt-3 flex items-center justify-between gap-2">
           <Show
-            when={props.optimization && props.optimization.savingsEur > 0}
+            when={profitableOptimization()}
             fallback={
               <span class="text-[11px] text-slate-400">
                 Aucune sortie/ré-entrée rentable pour ce temps max.
               </span>
             }
           >
-            <div class="text-[11px] tabular-nums text-emerald-200/90">
-              <strong>{props.optimization!.splitPlazaIds.length}</strong> sortie
-              {props.optimization!.splitPlazaIds.length > 1 ? "s" : ""} (~+
-              {props.optimization!.addedMinutes} min ·{" "}
-              <strong>{formatEur(props.optimization!.savingsPerHourEur)}/h</strong>)
-            </div>
-            <button
-              type="button"
-              disabled={isOptimizationApplied()}
-              onClick={() => props.onApplyOptimization()}
-              class={`inline-flex shrink-0 items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-semibold transition-[background-color,transform] duration-150 ${
-                isOptimizationApplied()
-                  ? "cursor-default border border-emerald-500/40 bg-emerald-950/60 text-emerald-300"
-                  : "bg-emerald-500 text-slate-950 hover:bg-emerald-400 active:scale-[0.97]"
-              }`}
-            >
-              <Show when={isOptimizationApplied()}>
-                <Check class="h-3.5 w-3.5" />
-              </Show>
-              {isOptimizationApplied() ? "Active" : "Appliquer"}
-            </button>
+            {(optimization) => (
+              <>
+                <div class="text-[11px] tabular-nums text-emerald-200/90">
+                  <strong>{optimization().splitPlazaIds.length}</strong> sortie
+                  {optimization().splitPlazaIds.length > 1 ? "s" : ""} (~+
+                  {optimization().addedMinutes} min ·{" "}
+                  <strong>{formatEur(optimization().savingsPerHourEur)}/h</strong>)
+                </div>
+                <button
+                  type="button"
+                  disabled={isOptimizationApplied()}
+                  onClick={() => props.onApplyOptimization()}
+                  class={`inline-flex shrink-0 items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-semibold transition-[background-color,transform] duration-150 ${
+                    isOptimizationApplied()
+                      ? "cursor-default border border-emerald-500/40 bg-emerald-950/60 text-emerald-300"
+                      : "bg-emerald-500 text-slate-950 hover:bg-emerald-400 active:scale-[0.97]"
+                  }`}
+                >
+                  <Show when={isOptimizationApplied()}>
+                    <Check class="h-3.5 w-3.5" />
+                  </Show>
+                  {isOptimizationApplied() ? "Active" : "Appliquer"}
+                </button>
+              </>
+            )}
           </Show>
         </div>
 
@@ -239,9 +251,17 @@ export const SmartSplitsTab = (props: SmartSplitsTabProps) => {
                                   insight.savingsEur !== null && insight.savingsEur > 0;
                                 const isLoss = () =>
                                   insight.savingsEur !== null && insight.savingsEur < 0;
+                                const savingsText = () => {
+                                  const savingsEur = insight.savingsEur;
+                                  if (savingsEur === null) return "0,00 €";
+                                  if (savingsEur > 0) return `-${formatEur(savingsEur)}`;
+                                  if (savingsEur < 0) return `+${formatEur(Math.abs(savingsEur))}`;
+                                  return "0,00 €";
+                                };
                                 return (
                                   <button
                                     type="button"
+                                    aria-label={`Sortie/ré-entrée ${insight.matched.plaza.name}`}
                                     onClick={() =>
                                       props.onToggleSplitPlaza(insight.matched.plaza.id)
                                     }
@@ -279,11 +299,7 @@ export const SmartSplitsTab = (props: SmartSplitsTabProps) => {
                                                 : "bg-slate-800 text-slate-400"
                                           }`}
                                         >
-                                          {isProfitable()
-                                            ? `-${formatEur(insight.savingsEur!)}`
-                                            : isLoss()
-                                              ? `+${formatEur(Math.abs(insight.savingsEur!))}`
-                                              : "0,00 €"}
+                                          {savingsText()}
                                         </span>
                                       </Show>
                                       <span

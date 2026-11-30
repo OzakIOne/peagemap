@@ -1,5 +1,5 @@
 import {
-  AlertTriangle,
+  TriangleAlert,
   Check,
   ClipboardList,
   Download,
@@ -69,7 +69,7 @@ export const RouteExportBar = (props: RouteExportBarProps) => {
               <For each={warnings()}>
                 {(warning) => (
                   <div class="flex items-start gap-1.5 rounded-lg border border-amber-500/30 bg-amber-950/35 px-2.5 py-1.5 text-[10px] leading-snug text-amber-200">
-                    <AlertTriangle class="mt-0.5 h-3 w-3 shrink-0 text-amber-400" />
+                    <TriangleAlert class="mt-0.5 h-3 w-3 shrink-0 text-amber-400" />
                     <span>{warning}</span>
                   </div>
                 )}

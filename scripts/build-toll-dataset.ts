@@ -1458,17 +1458,20 @@ const main = async (): Promise<void> => {
   for (const plaza of closedPlazas) {
     const networkId = networkIdByPlazaId.get(plaza.id);
     if (!networkId) continue;
-    finalPlazas.push({
+    const finalPlaza: TollPlaza = {
       id: plaza.id,
       name: plaza.name,
-      ...(plaza.exitNumber ? { exitNumber: plaza.exitNumber } : {}),
       highway: plaza.highway,
       concessionaire: plaza.concessionaire,
       networkId,
       system: "closed",
       lat: plaza.lat,
       lon: plaza.lon,
-    });
+    };
+    if (plaza.exitNumber) {
+      finalPlaza.exitNumber = plaza.exitNumber;
+    }
+    finalPlazas.push(finalPlaza);
   }
 
   // Compact closed tariffs: store sorted canonical key when symmetric, both keys if asymmetric

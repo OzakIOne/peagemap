@@ -214,8 +214,9 @@ describe("route-export", () => {
   it("samples multiple waypoints along long bypass detours, stitches exact GPX spans, and reports warnings", () => {
     const firstUnit = sampleUnits[0];
     if (!firstUnit || firstUnit.kind !== "closed") return;
-    const fromPlaza = firstUnit.plazas[1]!;
-    const toPlaza = firstUnit.plazas[2]!;
+    const fromPlaza = firstUnit.plazas[1];
+    const toPlaza = firstUnit.plazas[2];
+    if (!fromPlaza || !toPlaza) return;
 
     const bypassedSection: PricedTollSection = {
       id: "sec:aprr-run:auxerre->macon",

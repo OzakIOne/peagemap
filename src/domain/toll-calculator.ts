@@ -285,10 +285,15 @@ const trimRunToValidEndpoints = (params: {
   };
 };
 
+interface RunEntryExitIndices {
+  entryIdx: number;
+  exitIdx: number;
+}
+
 export const resolveRunEntryExitIndices = (params: {
   run: ClosedTollRun;
   override?: RunEntryExitOverride;
-}): { entryIdx: number; exitIdx: number } => {
+}): RunEntryExitIndices => {
   const { run, override } = params;
   const lastIdx = Math.max(0, run.plazas.length - 1);
   let entryIdx = 0;
@@ -941,10 +946,16 @@ export const computeBypassExtraMinutes = (params: {
   return Math.max(0, Math.round(params.detourDurationSeconds / 60 - highwaySpanMinutes));
 };
 
+interface SectionTiming {
+  savedMinutes: number;
+  isMeasured: boolean;
+  isMeasuring: boolean;
+}
+
 export const resolveSectionTiming = (params: {
   estimateMinutes: number;
   bypassState: BypassDetourState | undefined;
-}): { savedMinutes: number; isMeasured: boolean; isMeasuring: boolean } => {
+}): SectionTiming => {
   const { estimateMinutes, bypassState } = params;
   if (bypassState?.status === "ready") {
     return {
@@ -1050,11 +1061,16 @@ export const evaluateIntermediateSplitCandidates = (params: {
   return insights;
 };
 
+interface RouteMetrics {
+  addedMinutes: number;
+  addedDistanceKm: number;
+}
+
 export const computeEffectiveRouteMetrics = (params: {
   summary: PricedRouteSummary;
   bypassStates: Readonly<Record<string, BypassDetourState>>;
   splitExtraMinutes?: number;
-}): { addedMinutes: number; addedDistanceKm: number } => {
+}): RouteMetrics => {
   const { summary, bypassStates, splitExtraMinutes = SPLIT_EXTRA_MINUTES } = params;
   let totalMinutes = summary.splitCount * splitExtraMinutes;
   let totalDistanceKm = summary.splitCount * SPLIT_EXTRA_KM;
@@ -1078,6 +1094,12 @@ export const computeEffectiveRouteMetrics = (params: {
   };
 };
 
+interface ProfileCustomization {
+  splitPlazaIds: string[];
+  bypassedSectionIds: string[];
+  showTollFree: boolean;
+}
+
 export const computeProfileOptimization = (params: {
   dataset: TollDataset;
   coordinates: Array<[number, number]>;
@@ -1085,11 +1107,7 @@ export const computeProfileOptimization = (params: {
   vehicleClass: VehicleClass;
   profile: OptimizationProfile;
   splitExtraMinutes?: number;
-}): {
-  splitPlazaIds: string[];
-  bypassedSectionIds: string[];
-  showTollFree: boolean;
-} => {
+}): ProfileCustomization => {
   const {
     dataset,
     coordinates,

@@ -38,9 +38,10 @@ export const InfoTooltip = (props: InfoTooltipProps) => {
       if (event.key === "Escape") setOpen(false);
     };
     const handleOutside = (event: MouseEvent) => {
-      if (triggerRef && !triggerRef.contains(event.target as Node)) {
-        setOpen(false);
-      }
+      const trigger = triggerRef;
+      if (!trigger) return;
+      if (event.target instanceof Node && trigger.contains(event.target)) return;
+      setOpen(false);
     };
     const handleScroll = () => setOpen(false);
 

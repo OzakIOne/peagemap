@@ -1,4 +1,4 @@
-import { AlertTriangle, ExternalLink, Loader2, RefreshCw } from "lucide-solid";
+import { TriangleAlert, ExternalLink, LoaderCircle, RefreshCw } from "lucide-solid";
 import { For, Show, createEffect, onCleanup } from "solid-js";
 import {
   computeSectionHourlyRateEur,
@@ -206,6 +206,15 @@ export const TollSectionsTab = (props: TollSectionsTabProps) => {
                   priceEur: section.basePriceEur,
                   savedMinutes: timing().savedMinutes,
                 });
+              const pricePerKmLabel = () => {
+                const priceEur = section.basePriceEur;
+                if (priceEur === null || section.distanceKm <= 0) return null;
+                return `${(priceEur / section.distanceKm).toFixed(2)} €/km`;
+              };
+              const struckPriceLabel = () => {
+                const priceEur = section.basePriceEur;
+                return priceEur === null ? null : formatEur(priceEur);
+              };
               let cardElement: HTMLDivElement | undefined;
 
               onCleanup(() => {
@@ -237,6 +246,7 @@ export const TollSectionsTab = (props: TollSectionsTabProps) => {
                 >
                   <button
                     type="button"
+                    aria-label={`Détail de la section ${section.highway} ${section.concessionaire}`}
                     onClick={() => props.onSelectSection(section.id)}
                     class="flex w-full items-start justify-between gap-2 rounded-lg text-left"
                   >
@@ -284,11 +294,7 @@ export const TollSectionsTab = (props: TollSectionsTabProps) => {
                         <Show when={section.distanceKm > 0}>
                           <span>{formatKm(section.distanceKm)}</span>
                         </Show>
-                        <Show when={section.basePriceEur !== null && section.distanceKm > 0}>
-                          <span>
-                            · {(section.basePriceEur! / section.distanceKm).toFixed(2)} €/km
-                          </span>
-                        </Show>
+                        <Show when={pricePerKmLabel()}>{(label) => <span>· {label()}</span>}</Show>
                         <Show when={hourlyRate()}>
                           {(rate) => (
                             <span
@@ -323,10 +329,10 @@ export const TollSectionsTab = (props: TollSectionsTabProps) => {
                             ? formatEur(section.effectivePriceEur)
                             : "N/C"}
                       </div>
-                      <Show when={section.isBypassed && section.basePriceEur !== null}>
-                        <div class="text-[10px] text-slate-500 line-through">
-                          {formatEur(section.basePriceEur!)}
-                        </div>
+                      <Show when={struckPriceLabel()}>
+                        {(price) => (
+                          <div class="text-[10px] text-slate-500 line-through">{price()}</div>
+                        )}
                       </Show>
                     </div>
                   </button>
@@ -359,7 +365,7 @@ export const TollSectionsTab = (props: TollSectionsTabProps) => {
                         when={!isLoadingDetour()}
                         fallback={
                           <span class="flex items-center gap-1.5 text-[11px] text-amber-300">
-                            <Loader2 class="h-3 w-3 animate-spin" />
+                            <LoaderCircle class="h-3 w-3 animate-spin" />
                             Calcul du détour…
                           </span>
                         }
@@ -368,7 +374,7 @@ export const TollSectionsTab = (props: TollSectionsTabProps) => {
                           when={!detourError()}
                           fallback={
                             <div class="flex items-center gap-1.5 text-[11px] text-rose-300">
-                              <AlertTriangle class="h-3 w-3 shrink-0" />
+                              <TriangleAlert class="h-3 w-3 shrink-0" />
                               <span>Détour sans péage introuvable</span>
                               <button
                                 type="button"

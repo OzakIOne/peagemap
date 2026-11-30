@@ -7,6 +7,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "test": "vitest run",
+    "test:rules": "find tools/oxlint -name '*.test.ts' -print0 | xargs -0 -n1 node",
     "test:e2e": "playwright test",
     "typecheck": "tsc --noEmit",
     "lint": "oxlint . --type-check --type-aware",
@@ -14,7 +15,7 @@
     "fmt": "oxfmt --check .",
     "fmt:write": "oxfmt .",
     "data:build": "node scripts/build-toll-dataset.ts",
-    "check": "pnpm typecheck && pnpm lint:check && pnpm fmt && pnpm test"
+    "check": "pnpm typecheck && pnpm lint:check && pnpm test:rules && pnpm fmt && pnpm test"
   },
   "dependencies": {
     "@tanstack/solid-query": "^5.108.4",
@@ -27,6 +28,7 @@
     "zod": "^3.25.0"
   },
   "devDependencies": {
+    "@oxlint/plugins": "1.95.0",
     "@playwright/test": "^1.65.1",
     "@tailwindcss/vite": "^4.3.5",
     "@types/node": "^24.0.0",

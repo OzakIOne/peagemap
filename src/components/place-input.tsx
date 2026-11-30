@@ -1,5 +1,5 @@
 import { createQuery } from "@tanstack/solid-query";
-import { AlertCircle, Loader2, MapPin, X } from "lucide-solid";
+import { CircleAlert, LoaderCircle, MapPin, X } from "lucide-solid";
 import { For, Show, createEffect, createSignal, createUniqueId, onCleanup } from "solid-js";
 import type { PlaceSuggestion } from "~/domain/toll-types";
 import { searchPlaces } from "~/lib/routing";
@@ -136,7 +136,7 @@ export const PlaceInput = (props: PlaceInputProps) => {
           />
         </div>
         <Show when={suggestionsQuery.isFetching}>
-          <Loader2 class="h-4 w-4 shrink-0 animate-spin text-sky-400" />
+          <LoaderCircle class="h-4 w-4 shrink-0 animate-spin text-sky-400" />
         </Show>
         <Show when={inputText().length > 0 && !suggestionsQuery.isFetching}>
           <button
@@ -163,7 +163,7 @@ export const PlaceInput = (props: PlaceInputProps) => {
         >
           <Show when={suggestionsQuery.isError}>
             <div class="flex items-center gap-2 px-2.5 py-2 text-xs text-rose-300">
-              <AlertCircle class="h-3.5 w-3.5 shrink-0" />
+              <CircleAlert class="h-3.5 w-3.5 shrink-0" />
               <span>Erreur de recherche. Réessayez dans un instant.</span>
             </div>
           </Show>

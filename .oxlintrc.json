@@ -1,15 +1,90 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["typescript", "unicorn", "oxc"],
+  "plugins": [
+    "eslint",
+    "typescript",
+    "unicorn",
+    "oxc",
+    "jsx-a11y",
+    "import",
+    "promise",
+    "node",
+    "vitest"
+  ],
+  "jsPlugins": [{ "name": "anti-slop", "specifier": "./tools/oxlint/anti-slop/index.ts" }],
+  "categories": {
+    "correctness": "error"
+  },
+  "env": {
+    "browser": true,
+    "node": true,
+    "es2023": true
+  },
   "ignorePatterns": [
     "dist/**",
     ".output/**",
     ".tanstack/**",
+    "public/**",
+    "data/raw/**",
+    "test-results/**",
+    "playwright-report/**",
     "src/routeTree.gen.ts",
-    "data/raw/**"
+    "tools/oxlint/anti-slop/**"
+  ],
+  "overrides": [
+    {
+      "files": ["scripts/**", "e2e/**", "*.config.ts"],
+      "rules": {
+        "import/no-nodejs-modules": "off",
+        "no-await-in-loop": "off"
+      }
+    },
+    {
+      "files": ["scripts/**"],
+      // The dataset builder annotates the JSON payloads it emits. Those annotations are the
+      // contract of the generated file, so they stay explicit instead of inferred.
+      "rules": {
+        "anti-slop/no-known-value-widening": "off"
+      }
+    },
+    {
+      "files": ["src/components/place-input.tsx"],
+      // The suggestions popup is a ARIA combobox listbox: a native select or datalist cannot
+      // render the suggestion rows or drive the arrow-key active index.
+      "rules": {
+        "jsx-a11y/no-noninteractive-element-to-interactive-role": "off",
+        "jsx-a11y/prefer-tag-over-role": "off"
+      }
+    }
   ],
   "rules": {
-    "no-unused-vars": "error",
-    "typescript/no-explicit-any": "error"
+    "no-unused-vars": ["error", { "argsIgnorePattern": "^_", "varsIgnorePattern": "^_" }],
+    "func-style": ["error", "expression"],
+    "typescript/no-deprecated": "error",
+    "typescript/no-explicit-any": "error",
+    "typescript/no-non-null-assertion": "error",
+    "typescript/no-empty-object-type": "error",
+    "typescript/no-unsafe-declaration-merging": "error",
+    "unicorn/filename-case": "off",
+    "unicorn/no-null": "off",
+    "anti-slop/no-chained-type-assertions": "error",
+    "anti-slop/no-conditional-empty-object-spread": "error",
+    "anti-slop/no-known-value-widening": "error",
+    "anti-slop/no-module-mocking": "error",
+    "anti-slop/no-object-parameters": "error",
+    "anti-slop/no-reflect-apply": "error",
+    "anti-slop/no-reflect-get": "error",
+    "anti-slop/no-runtime-typeof": ["error", { "allowInTypeGuards": true }],
+    "anti-slop/no-shape-in-symbol-names": "error",
+    "anti-slop/no-unknown-parameters": "error",
+    "anti-slop/no-unknown-returns": "error",
+    "anti-slop/no-unknown-type-aliases": "error",
+    "anti-slop/no-unsafe-dictionary-type": "error",
+    "anti-slop/no-widen-then-assert": "error",
+    "anti-slop/require-safety-comment-for-type-assertion": "error"
+  },
+  "options": {
+    "typeAware": true,
+    "typeCheck": true
   }
 }
