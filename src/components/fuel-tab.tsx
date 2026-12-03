@@ -238,7 +238,13 @@ export const FuelTab = (props: FuelTabProps) => {
                           {detourLabel(candidate)}
                         </span>
                         <span>· à {formatKm(candidate.distanceAlongRouteKm)} du départ</span>
-                        <Show when={updatedLabel()}>{(label) => <span>· maj {label()}</span>}</Show>
+                        <Show when={updatedLabel()}>
+                          {(label) => (
+                            <span title="Dernière mise à jour du prix par la station">
+                              · maj {label()}
+                            </span>
+                          )}
+                        </Show>
                       </div>
                     </div>
 

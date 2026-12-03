@@ -496,6 +496,7 @@ test.describe("PeageMap E2E", () => {
     await expect(firstStation).toContainText("Détour court");
     await expect(firstStation).toContainText("1,820");
     await expect(firstStation).toContainText(/\+\d+ km/);
+    await expect(firstStation).toContainText(/maj \d\d\/\d\d \d\d:\d\d/);
 
     await expect(page.getByText("Trop loin")).toHaveCount(0);
     const fuelMarker = page
