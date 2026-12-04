@@ -10,8 +10,8 @@
     "test:rules": "find tools/oxlint -name '*.test.ts' -print0 | xargs -0 -n1 node",
     "test:e2e": "playwright test",
     "typecheck": "tsc --noEmit",
-    "lint": "oxlint . --type-check --type-aware",
-    "lint:check": "oxlint . --type-check --type-aware",
+    "lint": "oxlint . --type-check --type-aware --deny-warnings",
+    "lint:check": "oxlint . --type-check --type-aware --deny-warnings",
     "fmt": "oxfmt --check .",
     "fmt:write": "oxfmt .",
     "data:build": "node scripts/build-toll-dataset.ts",
@@ -31,6 +31,8 @@
     "@oxlint/plugins": "1.95.0",
     "@playwright/test": "^1.65.1",
     "@tailwindcss/vite": "^4.3.5",
+    "@tanstack/eslint-plugin-query": "^5.108.4",
+    "@tanstack/eslint-plugin-router": "^1.162.0",
     "@types/node": "^24.0.0",
     "oxfmt": "^0.80.0",
     "oxlint": "^1.95.0",
@@ -41,5 +43,5 @@
     "vite-plugin-solid": "^2.11.17",
     "vitest": "^5.1.2"
   },
-  "packageManager": "pnpm@12.23.0"
+  "packageManager": "pnpm@12.26.0"
 }
