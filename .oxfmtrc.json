@@ -4,7 +4,6 @@
     ".output/**",
     ".tanstack/**",
     "src/routeTree.gen.ts",
-    "public/data/**",
     "data/raw/**",
     "tools/oxlint/anti-slop/**"
   ]

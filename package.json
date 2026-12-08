@@ -14,7 +14,7 @@
     "lint:check": "oxlint . --type-check --type-aware --deny-warnings",
     "fmt": "oxfmt --check .",
     "fmt:write": "oxfmt .",
-    "data:build": "node scripts/build-toll-dataset.ts",
+    "data:build": "node scripts/build-toll-dataset.ts && oxfmt public/data/",
     "check": "pnpm typecheck && pnpm lint:check && pnpm test:rules && pnpm fmt && pnpm test"
   },
   "dependencies": {
