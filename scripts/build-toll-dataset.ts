@@ -1276,14 +1276,27 @@ const main = async (): Promise<void> => {
     const resolvedLon = roundCoord(coord.lon);
     const norm = normalizeName(rawName);
 
-    // Deduplicate against existing plaza within 650m
+    // Distance alone is not enough: distinct barriers can sit 600m apart with different tariffs
+    const coordNorm = normalizeName(coord.displayName);
+    const isSameStation = (candidate: MutablePlaza): boolean => {
+      const known = [normalizeName(candidate.name), ...candidate.aliases];
+      return [norm, coordNorm].some((incoming) =>
+        known.some(
+          (name) =>
+            incoming === name ||
+            (incoming.length >= 3 &&
+              name.length >= 3 &&
+              (incoming.includes(name) || name.includes(incoming))),
+        ),
+      );
+    };
     let existing: MutablePlaza | undefined;
     for (const candidate of closedPlazas) {
       const distKm = haversineKm(candidate.lat, candidate.lon, resolvedLat, resolvedLon);
-      if (distKm <= 0.65) {
-        existing = candidate;
-        break;
-      }
+      if (distKm > 0.65) continue;
+      if (!isSameStation(candidate)) continue;
+      existing = candidate;
+      break;
     }
 
     if (existing) {
